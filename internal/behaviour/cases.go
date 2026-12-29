@@ -231,7 +231,8 @@ var comparisons = []*hclsyntax.Operation{hclsyntax.OpEqual, hclsyntax.OpNotEqual
 func computedConstant(xs ...*exprInfo) string {
 	why := ""
 	for _, x := range xs {
-		if x == nil {
+		// One walk clears most texts, before the sides of each comparison.
+		if x == nil || !holdsComputedConstant(x.expr) && !callsFunction(x.expr) {
 			continue
 		}
 		_ = hclsyntax.VisitAll(x.expr, func(n hclsyntax.Node) hcl.Diagnostics {

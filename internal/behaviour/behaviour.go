@@ -1,11 +1,13 @@
 package behaviour
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -79,7 +81,7 @@ func (c *classifier) run() (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.sites, c.unreadable = sc, sc.readsNoFile() && !hasLinks(c.base, c.head)
+	c.sites, c.unreadable = sc, sc.readsNoFile() && !hasLinks(c.base, c.head) && !namesFileRead(c.base, c.head)
 	for _, ch := range changes {
 		c.renamed[ch.path] = ch.prev != ""
 	}
@@ -160,6 +162,29 @@ func (c *classifier) fileChange(ch change, sc *scan) (spec, bool) {
 func hasLinks(trees ...*facts.Tree) bool {
 	return slices.ContainsFunc(trees, func(t *facts.Tree) bool {
 		return slices.ContainsFunc(t.Paths, func(p string) bool { return t.Entries[p].Kind == facts.KindSymlink })
+	})
+}
+
+// fileRead is a call of a built-in function that reads files, in any
+// namespace, or a directory of the configuration, which a caller may hand
+// whole to something that reads it.
+var fileRead = regexp.MustCompile(`file[a-z0-9]*\s*[(/#]|path\s*\.\s*(?:module|root|cwd)`)
+
+// exampleName is how the examples of a module family name themselves: the
+// last segment of the directory, which reads nothing.
+var exampleName = []byte("basename(path.cwd)")
+
+// namesFileRead reports a configuration file in either tree whose text, a
+// comment included, holds a fileRead, or one whose content is not read.
+func namesFileRead(trees ...*facts.Tree) bool {
+	return slices.ContainsFunc(trees, func(t *facts.Tree) bool {
+		return slices.ContainsFunc(t.Paths, func(p string) bool {
+			if !configLike(path.Base(p)) {
+				return false
+			}
+			data := t.Entries[p].Data
+			return data == nil || fileRead.Match(bytes.ReplaceAll(data, exampleName, nil))
+		})
 	})
 }
 
