@@ -138,12 +138,9 @@ func (c *classifier) fileChange(ch change, sc *scan) (spec, bool) {
 		if !reached && ch.prev != "" {
 			site, reached = sc.reachedBy(ch.prev)
 		}
-		if !reached && !(nativeTest(ch.path) && sc.dynamic()) {
-			return spec{}, false
-		}
 		if !reached {
 			s.reason = "a read site with a dynamic path may reach the test file"
-			return s, true
+			return s, nativeTest(ch.path) && sc.dynamic()
 		}
 		s.reason = fmt.Sprintf("read by %s:%d", site.File, site.Line)
 	}
