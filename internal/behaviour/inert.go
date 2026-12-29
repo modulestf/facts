@@ -52,6 +52,12 @@ func (s *scan) reachedBy(p string) (facts.ReadSite, bool) {
 	return facts.ReadSite{}, false
 }
 
+// unread reports a file that no read site can reach, when every one is known.
+func (s *scan) unread(p string) bool {
+	_, reached := s.reachedBy(p)
+	return s.complete && !reached && !s.dynamic()
+}
+
 // dynamic reports a read function, a read attribute or a string built on
 // path.module whose path has a part known only at plan, which may climb out
 // of its static prefix. Any other template is a string like a name or an

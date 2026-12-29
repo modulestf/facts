@@ -30,6 +30,8 @@ type classifier struct {
 	schema     *schema.Set
 	lim        facts.Limits
 	views      map[string][2]*view // dir -> base and head view
+	sites      *scan
+	sealed     map[string]bool // dir -> sealedExample
 }
 
 // change is one changed tree entry.
@@ -58,7 +60,7 @@ func Run(o Options) (*Report, error) {
 	} else if base, _, err = facts.ReadDiffBase(head, o.Diff, o.Limits); err != nil {
 		return nil, err
 	}
-	c := &classifier{head: head, base: base, lim: o.Limits, views: map[string][2]*view{}}
+	c := &classifier{head: head, base: base, lim: o.Limits, views: map[string][2]*view{}, sealed: map[string]bool{}}
 	if o.Schema != "" {
 		o.Limits.Stats.Phase("schema")
 		if c.schema, err = schema.Load("", []string{o.Schema}, o.Limits.Deadline); err != nil {
@@ -75,6 +77,7 @@ func (c *classifier) run() (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.sites = sc
 	var specs []spec
 	inert := map[string]bool{}
 	tfDirs := map[string]bool{}
@@ -139,12 +142,25 @@ func (c *classifier) fileChange(ch change, sc *scan) (spec, bool) {
 			site, reached = sc.reachedBy(ch.prev)
 		}
 		if !reached {
-			s.reason = "a read site with a dynamic path may reach the test file"
-			return s, nativeTest(ch.path) && sc.dynamic()
+			s.reason = "a read site with a dynamic path, or a link, may reach the test file"
+			return s, (nativeTest(ch.path) || nativeTest(ch.prev)) && (sc.dynamic() || c.hasLinks())
 		}
 		s.reason = fmt.Sprintf("read by %s:%d", site.File, site.Line)
 	}
 	return s, true
+}
+
+// hasLinks reports a symbolic link in either tree: a read of it by its own
+// path may be a read of any file.
+func (c *classifier) hasLinks() bool {
+	for _, t := range []*facts.Tree{c.base, c.head} {
+		for _, e := range t.Entries {
+			if e.Kind == facts.KindSymlink {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // nativeTest reports a native test file in a tests directory. Only
@@ -432,13 +448,12 @@ func (c *classifier) trigger(s spec) Trigger {
 	reason := s.reason
 	t.Limit = s.limit
 	v := c.views[path.Dir(s.file)]
-	inlined := false
 	// The L1 sweep evaluates the expression by itself, so its locals are put
 	// in place. Every level gets the same text: triggers of one change merge
 	// by it. An added or removed argument keeps its text as written, and so
 	// does a nested dynamic block, whose iterator may be named local.
 	if !s.baseAbsent && !s.headAbsent && (s.cat != CatDynamic || s.forEachOnly) {
-		s.b, s.h, inlined = inlinePair(v, s.b, s.h)
+		s.b, s.h, t.Inlined = inlinePair(v, s.b, s.h)
 	}
 	var okB, okH bool
 	t.BaseExpr, okB = capped(s.b)
@@ -478,7 +493,7 @@ func (c *classifier) trigger(s spec) Trigger {
 			reason = cmp.Or(reason, fmt.Sprintf("an expression is over %d bytes and is left out", maxExprBytes))
 		}
 		var why string
-		if t.Cases, why = c.cases(t, path.Dir(s.file), inlined, s.b, s.h); why != "" {
+		if t.Cases, why = c.cases(t, path.Dir(s.file), s.b, s.h); why != "" {
 			reason = strings.TrimPrefix(reason+"; "+why, "; ")
 			if strings.HasSuffix(why, noInputStates) {
 				t.Limit = LimitNoInputStates

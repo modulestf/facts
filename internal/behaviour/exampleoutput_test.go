@@ -49,13 +49,16 @@ func TestExampleOutputCovered(t *testing.T) {
 	// An example that something else may call is not sealed: the output stays
 	// at L1.
 	for name, extra := range map[string]map[string]string{
-		"the root calls it":  {"main.tf": "module \"ex\" {\n  source = \"./examples/complete\"\n}\n"},
-		"a sibling calls it": {"examples/b/main.tf": "module \"ex\" {\n  source = \"../Complete\"\n}\n"},
-		"a test calls it":    {"tests/a.tftest.hcl": "run \"a\" {\n  module {\n    source = \"./examples/complete\"\n  }\n}\n"},
-		"an escape may":      {"main.tf": "locals {\n  a = \"\\u002f\"\n}\n"},
-		"a long escape may":  {"main.tf": "locals {\n  a = \"\\U00000063\"\n}\n"},
-		"a large file may":   {"big.tf": "# " + strings.Repeat("x", 3<<20) + "\n"},
-		"a link is there":    {"link": "->examples/complete"},
+		"the root calls it":        {"main.tf": "module \"ex\" {\n  source = \"./examples/complete\"\n}\n"},
+		"a sibling calls it":       {"examples/b/main.tf": "module \"ex\" {\n  source = \"../Complete\"\n}\n"},
+		"a test calls it":          {"tests/a.tftest.hcl": "run \"a\" {\n  module {\n    source = \"./examples/complete\"\n  }\n}\n"},
+		"an escape may":            {"main.tf": "locals {\n  a = \"\\u002f\"\n}\n"},
+		"a long escape may":        {"main.tf": "locals {\n  a = \"\\U00000063\"\n}\n"},
+		"a large file may":         {"big.tf": "# " + strings.Repeat("x", 3<<20) + "\n"},
+		"the root reads its files": {"main.tf": "output \"f\" {\n  value = fileset(\"${path.module}/examples\", \"**\")\n}\n"},
+		"a read may climb":         {"main.tf": "variable \"f\" {}\noutput \"f\" {\n  value = file(\"${path.module}/x/${var.f}\")\n}\n"},
+		"a json file is there":     {"x.tf.json": "{}"},
+		"a link is there":          {"link": "->examples/complete"},
 	} {
 		b, h := in(ex, call), in(ex, call+out)
 		for p, body := range extra {

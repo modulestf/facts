@@ -432,8 +432,9 @@ func (d *decomposer) alone(it *item, kind string) {
 		if a := it.block.Body.Attributes["value"]; a != nil {
 			s.rng = new(a.SrcRange)
 		}
-		if kind == KindAdded && d.c.sealedExample(path.Dir(it.file)) {
-			// It has no base to differ from and nothing outside reads it:
+		if kind == KindAdded && d.c.sealedExample(path.Dir(it.file)) && d.c.sites.unread(it.file) {
+			// It has no base to differ from, and nothing calls the example or
+			// reads the file:
 			// the example's own plan evaluates it.
 			s.levels = []string{LevelL4}
 		}

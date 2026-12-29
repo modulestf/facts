@@ -74,13 +74,12 @@ const maxLiterals = 8
 // literal of either expression is an extra state of each input of a
 // matching type. It returns no cases and a reason when an input has no
 // states, as a local, module or self reference, or the sweep is over
-// maxSweepCases. inlined says the text has locals put in place and differs
-// between the revisions: its known states are then combined or not swept.
-func (c *classifier) cases(t Trigger, dir string, inlined bool, xs ...*exprInfo) ([]Case, string) {
+// maxSweepCases.
+func (c *classifier) cases(t Trigger, dir string, xs ...*exprInfo) ([]Case, string) {
 	if why := computedConstant(xs...); why != "" {
 		return []Case{}, why
 	}
-	lits, why := literals(xs...)
+	lits, why := literals(t.Inlined, xs...)
 	if why != "" {
 		return []Case{}, why
 	}
@@ -135,7 +134,7 @@ func (c *classifier) cases(t Trigger, dir string, inlined bool, xs ...*exprInfo)
 	// a collection, so those triggers need the order states and the full
 	// combination of the others.
 	strict := slices.Contains(t.Levels, LevelL2) || t.Category == CatDynamic
-	return sweepCases(inputs, strict, inlined)
+	return sweepCases(inputs, strict)
 }
 
 // addDefault gives the input name, a variable the change adds, the state of
@@ -258,9 +257,11 @@ type literalSet struct {
 	bools   []bool
 }
 
-// literals collects the string, number and bool literals of expressions, the
-// bare names of object keys among them: a lookup singles a key out.
-func literals(xs ...*exprInfo) (literalSet, string) {
+// literals collects the string, number and bool literals of expressions, and
+// with keys the names of object keys, which a lookup singles out. Only a text
+// with locals in place takes them: more states can push a sweep past its cap
+// to fewer combinations, and such a text never verifies by a silent sweep.
+func literals(keys bool, xs ...*exprInfo) (literalSet, string) {
 	var ls literalSet
 	strs, nums := map[string]bool{}, map[string]bool{}
 	for _, x := range xs {
@@ -268,7 +269,7 @@ func literals(xs ...*exprInfo) (literalSet, string) {
 			continue
 		}
 		_ = hclsyntax.VisitAll(x.expr, func(n hclsyntax.Node) hcl.Diagnostics {
-			if k, ok := n.(*hclsyntax.ObjectConsKeyExpr); ok {
+			if k, ok := n.(*hclsyntax.ObjectConsKeyExpr); ok && keys {
 				if name, static := staticKey(k); static {
 					strs[name] = true
 				}
@@ -342,10 +343,9 @@ func literalStates(ty cty.Type, ls literalSet, have []caseState, wrap func(any) 
 //  4. with no order states, every combination of the states;
 //  5. every combination of the known states, and one case per other state of
 //     each input, order states included, with the rest typical;
-//  6. for a text with locals put in place, nothing, as for a strict trigger;
-//  7. one typical case and one case per other state of each input, order
+//  6. one typical case and one case per other state of each input, order
 //     states included.
-func sweepCases(inputs []caseInput, strict, inlined bool) ([]Case, string) {
+func sweepCases(inputs []caseInput, strict bool) ([]Case, string) {
 	if len(inputs) == 0 {
 		return []Case{{ID: "typical", Inputs: map[string]CaseInput{}}}, ""
 	}
@@ -371,9 +371,6 @@ func sweepCases(inputs []caseInput, strict, inlined bool) ([]Case, string) {
 	}
 	if cases := knownProduct(inputs, extras); cases != nil {
 		return cases, ""
-	}
-	if inlined {
-		return []Case{}, fmt.Sprintf("the combined sweep of its known input states needs more than %d cases", maxSweepCases)
 	}
 	oneAtATime := 1
 	for _, in := range full {

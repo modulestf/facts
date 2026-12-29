@@ -1,6 +1,7 @@
 package behaviour
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -190,6 +191,8 @@ func TestNativeTestFileInert(t *testing.T) {
 			with("tests/a.tftest.hcl", run+"# c\n", "variable \"f\" {}\nlocals {\n  a = file(\"fixtures/${var.f}\")\n}\n"), false},
 		"a dynamic module path in a string": {with("tests/a.tftest.hcl", run, "variable \"f\" {}\nlocals {\n  a = \"${path.module}/fixtures/${var.f}\"\n}\n"),
 			with("tests/a.tftest.hcl", run+"# c\n", "variable \"f\" {}\nlocals {\n  a = \"${path.module}/fixtures/${var.f}\"\n}\n"), false},
+		"renamed to a document":   {with("tests/a.tftest.hcl", run, "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), with("README.md", run, "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), false},
+		"renamed from a document": {with("README.md", run, "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), with("tests/a.tftest.hcl", run, "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), false},
 		"a document beside a dynamic site": {with("README.md", "a", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"),
 			with("README.md", "b", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), true},
 		"a fixed read site": {with("tests/a.tftest.hcl", run, "locals {\n  a = file(\"${path.module}/fixtures/a\")\n}\n"),
@@ -313,7 +316,7 @@ func TestInlineLocalsForEachOnly(t *testing.T) {
 }
 
 // A change that only two inputs together show is swept over their
-// combinations, or not at all.
+// combinations, or never verified.
 func TestInlineLocalsTwoInputs(t *testing.T) {
 	t.Parallel()
 	const vars = "variable \"env\" {\n  type = string\n}\nvariable \"region\" {\n  type = string\n}\n"
@@ -335,62 +338,115 @@ func TestInlineLocalsTwoInputs(t *testing.T) {
 	}
 	maps := table("a", "2") + table("b", "3")
 	tr = onlyTrigger(t, runPair(t, mod(maps, `try(local.a[var.env][var.region], 0)`), mod(maps, `try(local.b[var.env][var.region], 0)`), ""))
-	if len(tr.Cases) != 0 {
-		t.Errorf("a table over the cap got %d cases", len(tr.Cases))
+	if ts := evalTrigger(tr, sameLadder(tr), nil, nil, nil, false); ts.State != StateUnverifiable {
+		t.Errorf("a table over the cap is %s", ts.State)
 	}
 }
 
-// One side the sweep cannot stand for keeps both as written.
-func TestInlineLocalsOneSideSweepable(t *testing.T) {
+// sameLadder is a ladder on which every case of tr has one observation, the
+// same at both revisions.
+func sameLadder(tr Trigger) *Ladder {
+	known, control, fixture := true, "valid", strings.Repeat("a", 64)
+	obs := make([]Observation, 0, len(tr.Cases))
+	for _, c := range tr.Cases {
+		inputs := map[string]json.RawMessage{}
+		for name, in := range c.Inputs {
+			inputs[name] = raw(in)
+		}
+		obs = append(obs, Observation{Case: c.ID, Inputs: inputs, Known: &known, Value: raw(1)})
+	}
+	return &Ladder{Coverage: Coverage{Class: "none"}, Runs: []LadderRun{{TriggerID: tr.ID, Level: LevelL1, State: "ran",
+		Control: &control, FixtureSHA256: &fixture, Observations: &Observations{Base: obs, Head: obs}}}}
+}
+
+// A sweep that shows no difference proves nothing about two texts that
+// differ once their locals are in place; two equal texts it verifies, and so
+// it does a text that reads no local, as before.
+func TestInlinedSameSweepNeverVerifies(t *testing.T) {
+	t.Parallel()
+	mod := func(typ, locals, v string) map[string]string {
+		return map[string]string{"main.tf": "variable \"x\" {\n  type = " + typ + "\n}\nlocals {\n" + locals + "}\noutput \"o\" {\n  value = " + v + "\n}\n"}
+	}
+	for name, tc := range map[string]struct{ typ, locals, base, head, want string }{
+		"past a limit":      {"number", "  a = 10\n", `var.x > local.a ? "a" : "b"`, `var.x > local.a ? "c" : "b"`, StateUnverifiable},
+		"between limits":    {"number", "  a = 5\n  b = 9\n", `var.x > local.a && var.x < local.b ? 1 : 2`, `var.x > local.a && var.x < local.b ? 3 : 2`, StateUnverifiable},
+		"a key of an input": {"map(string)", "  a = \"team\"\n", `lookup(var.x, local.a, "")`, `lookup(var.x, "owner", "")`, StateUnverifiable},
+		"an attribute":      {"object({ a = string, b = string })", "  a = var.x\n", `local.a.a`, `local.a.b`, StateUnverifiable},
+		"two elements":      {"list(string)", "  a = \"p\"\n", `contains(var.x, local.a) && contains(var.x, "q") ? 1 : 2`, `contains(var.x, local.a) && contains(var.x, "q") ? 3 : 2`, StateUnverifiable},
+		"a suffix":          {"string", "  a = \".fifo\"\n", `endswith(var.x, local.a) && var.x != local.a ? 1 : 2`, `endswith(var.x, local.a) && var.x != local.a ? 3 : 2`, StateUnverifiable},
+		"letter case":       {"string", "  a = lower(var.x)\n", `"q-${local.a}"`, `"q-${var.x}"`, StateUnverifiable},
+		"a repeated suffix": {"string", "  a = trimsuffix(var.x, \".fifo\")\n", `"${local.a}-q"`, `"${trimsuffix(local.a, ".fifo")}-q"`, StateUnverifiable},
+		"a length limit":    {"string", "  a = 63\n", `substr(var.x, 0, local.a)`, `substr(var.x, 0, 80)`, StateUnverifiable},
+		"equal texts":       {"string", "  a = lower(var.x)\n", `[local.a]`, `[lower(var.x)]`, StateVerified},
+		"no local":          {"string", "", `[lower(var.x)]`, `[lower(var.x), 1]`, StateVerified},
+	} {
+		tr := onlyTrigger(t, runPair(t, mod(tc.typ, tc.locals, tc.base), mod(tc.typ, tc.locals, tc.head), ""))
+		if len(tr.Cases) == 0 {
+			t.Errorf("%s: no cases (%s)", name, str(tr.Reason))
+		}
+		ts := evalTrigger(tr, sameLadder(tr), nil, nil, nil, false)
+		if ts.State != tc.want || ts.Complete == nil || *ts.Complete != (tc.want == StateVerified) {
+			t.Errorf("%s: %s (%s), want %s", name, ts.State, ts.Reason, tc.want)
+		}
+	}
+}
+
+// A link beside a native test may stand for it, so its change is no inert one.
+func TestNativeTestFileLinked(t *testing.T) {
+	t.Parallel()
+	mod := func(body string) map[string]string {
+		return map[string]string{"main.tf": "locals {\n  a = file(\"${path.module}/f.txt\")\n}\n", "tests/a.tftest.hcl": body, "f.txt": "->tests/a.tftest.hcl"}
+	}
+	if r := runPairLinks(t, mod("# a\n"), mod("# b\n")); r.Inert {
+		t.Error("a linked test file is inert")
+	}
+}
+
+// Object keys add no state to a text with no local in place, whose
+// combinations they could push past the cap.
+func TestObjectKeysOnlyInlined(t *testing.T) {
+	t.Parallel()
+	mod := func(n string) map[string]string {
+		return map[string]string{"main.tf": "variable \"x\" {\n  type = string\n}\nvariable \"y\" {\n  type = string\n}\noutput \"o\" {\n" +
+			"  value = {\n    result = var.x == \"\" && var.y == \"\" ? " + n + " : 0\n    first = 0\n    second = 0\n    third = 0\n  }\n}\n"}
+	}
+	tr := onlyTrigger(t, runPair(t, mod("1"), mod("2"), ""))
+	if !slices.ContainsFunc(tr.Cases, func(c Case) bool {
+		return string(c.Inputs["x"].Value) == `""` && string(c.Inputs["y"].Value) == `""`
+	}) {
+		t.Errorf("no case has both empty: %d cases", len(tr.Cases))
+	}
+}
+
+// Merging keeps the mark of either trigger.
+func TestMergeKeepsInlined(t *testing.T) {
+	t.Parallel()
+	for _, in := range [][2]bool{{true, false}, {false, true}} {
+		a, b := Trigger{Levels: []string{LevelL4}, Inlined: in[0]}, Trigger{Levels: []string{LevelL4}, Inlined: in[1]}
+		if m, ok := mergeTwo(a, b); !ok || !m.Inlined {
+			t.Errorf("%v: merged %v inlined %v", in, ok, m.Inlined)
+		}
+	}
+}
+
+// A sweep that shows a difference is complete and lists it, so a finding can
+// explain it; an incomplete one keeps its own reason.
+func TestInlinedDifferenceListed(t *testing.T) {
 	t.Parallel()
 	mod := func(v string) map[string]string {
-		return map[string]string{"main.tf": varX + "locals {\n  a = \"b\"\n}\noutput \"o\" {\n  value = " + v + "\n}\n"}
+		return map[string]string{"main.tf": varX + "locals {\n  a = lower(var.x)\n}\noutput \"o\" {\n  value = " + v + "\n}\n"}
 	}
-	const plain, cut = `var.x == local.a`, `substr(var.x, 0, 3) == local.a`
-	for _, p := range [][2]string{{plain, cut}, {cut, plain}} {
-		if tr := onlyTrigger(t, runPair(t, mod(p[0]), mod(p[1]), "")); str(tr.BaseExpr) != p[0] || str(tr.HeadExpr) != p[1] {
-			t.Errorf("%s -> %s", str(tr.BaseExpr), str(tr.HeadExpr))
-		}
+	tr := onlyTrigger(t, runPair(t, mod(`[local.a]`), mod(`[local.a, "b"]`), ""))
+	l := sameLadder(tr)
+	head := slices.Clone(l.Runs[0].Observations.Head)
+	head[0].Value = raw(2)
+	l.Runs[0].Observations.Head = head
+	ts := evalTrigger(tr, l, nil, nil, nil, false)
+	if ts.State != StateUnverifiable || ts.Complete == nil || !*ts.Complete || len(ts.Outstanding) != 1 || ts.EvidenceDigest == "" {
+		t.Errorf("state %+v", ts)
 	}
-}
-
-// A text whose difference the states may not show keeps its locals, so the
-// sweep has no cases; two equal texts need none of this.
-func TestInlineLocalsSweepable(t *testing.T) {
-	t.Parallel()
-	mod := func(a, v string) map[string]string {
-		return map[string]string{"main.tf": varX + "locals {\n  a = " + a + "\n}\noutput \"o\" {\n  value = " + v + "\n}\n"}
-	}
-	for name, tc := range map[string]struct {
-		a, base, head string
-		inlined       bool
-	}{
-		"length limit":          {`63`, `substr(var.x, 0, local.a)`, `substr(var.x, 0, 80)`, false},
-		"length":                {`length(var.x)`, `local.a > 3`, `local.a > 4`, false},
-		"pattern":               {`"^a+$"`, `can(regex(local.a, var.x))`, `can(regex("^a*$", var.x))`, false},
-		"conversion":            {`tonumber(var.x)`, `local.a > 3 ? 1 : 2`, `local.a > 4 ? 1 : 2`, false},
-		"arithmetic":            {`var.x * 2`, `local.a == 6`, `local.a == 8`, false},
-		"negation":              {`-var.x`, `local.a == 6`, `local.a == 8`, false},
-		"composed comparison":   {`"${var.x}-b"`, `local.a == "c-b"`, `local.a == "d-b"`, false},
-		"composed on the right": {`"${var.x}-b"`, `"c-b" == local.a`, `"d-b" == local.a`, false},
-		"composed key":          {`"${var.x}-b"`, `lookup({ c-b = 1 }, local.a, 0)`, `lookup({ c-b = 2 }, local.a, 0)`, false},
-		"composed index":        {`"${var.x}-b"`, `{ c-b = 1 }[local.a]`, `{ c-b = 2 }[local.a]`, false},
-		"composed prefix":       {`"${var.x}-b"`, `startswith(local.a, "c-")`, `startswith(local.a, "d-")`, false},
-		"list index":            {`[1, 2, 3, 4]`, `local.a[var.x]`, `[1, 2, 3, 5][var.x]`, false},
-		"map lookup":            {`{ b = 1 }`, `lookup(local.a, var.x, 0)`, `lookup({ b = 2 }, var.x, 0)`, true},
-		"map index":             {`{ b = 1 }`, `local.a[var.x]`, `{ b = 2 }[var.x]`, true},
-		"contains":              {`["b"]`, `contains(local.a, var.x)`, `contains(["c"], var.x)`, true},
-		"prefix":                {`"b"`, `startswith(var.x, local.a)`, `startswith(var.x, "c")`, true},
-		"comparison":            {`"b"`, `var.x == local.a`, `var.x != local.a`, true},
-		"logic":                 {`var.x == "b"`, `!local.a`, `!local.a || var.x == "c"`, true},
-		"equal, not sweepable":  {`substr(var.x, 0, 3)`, `[local.a]`, `[substr(var.x, 0, 3)]`, true},
-	} {
-		tr := onlyTrigger(t, runPair(t, mod(tc.a, tc.base), mod(tc.a, tc.head), ""))
-		if got := !strings.Contains(str(tr.BaseExpr)+str(tr.HeadExpr), "local.a"); got != tc.inlined && strings.Contains(tc.base, "local.a") {
-			t.Errorf("%s: inlined %v, want %v (%s -> %s)", name, got, tc.inlined, str(tr.BaseExpr), str(tr.HeadExpr))
-		}
-		if !tc.inlined && len(tr.Cases) != 0 {
-			t.Errorf("%s: %d cases", name, len(tr.Cases))
-		}
+	l.Runs[0].Observations.Head = head[1:]
+	if ts := evalTrigger(tr, l, nil, nil, nil, false); ts.Reason == reasonInlinedSame {
+		t.Errorf("a missing case reads as no difference")
 	}
 }

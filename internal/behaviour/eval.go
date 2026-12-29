@@ -336,6 +336,10 @@ func Evaluate(b *Report, l *Ladder, claims []Claim, discarded []Discarded) *Eval
 	return r
 }
 
+// reasonInlinedSame is the reason of a trigger with locals put in place whose
+// sweep shows no difference.
+const reasonInlinedSame = "the sweep of a text with its locals in place shows no difference, which does not prove there is none"
+
 // followEval decides the followers once every other trigger is decided.
 type followEval struct {
 	byID     map[string]Trigger
@@ -441,6 +445,9 @@ func evalTrigger(t Trigger, l *Ladder, states []ClaimState, claims []Claim, veri
 		}
 		slices.Sort(ts.Outstanding)
 		complete := res.complete
+		if t.Inlined && res.why == "" && len(res.changes) == 0 {
+			complete, res.why = false, reasonInlinedSame
+		}
 		switch {
 		case len(ts.Outstanding) > maxOutstanding:
 			// Too many to list for a finding to explain: incomplete, with no
