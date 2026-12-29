@@ -12,6 +12,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/modulestf/facts/internal/facts"
 	"github.com/modulestf/facts/internal/hclnorm"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 )
 
 // Item kinds of a module view.
@@ -31,9 +33,10 @@ const (
 )
 
 const (
-	reasonMoved     = "a moved or renamed address needs prior state, so it stays unverifiable"
-	reasonApplyTime = "a provisioner or connection runs at apply time, which no plan shows, so it stays unverifiable"
-	reasonDataRead  = "a data source is not planned at L3: an unknown argument defers its read to apply, which L1 shows; " +
+	reasonMoved       = "a moved or renamed address needs prior state, so it stays unverifiable"
+	reasonDescription = "a description is outside the subset of expressions the classifier supports there, a plain constant string at both revisions, so what the change does is not known"
+	reasonApplyTime   = "a provisioner or connection runs at apply time, which no plan shows, so it stays unverifiable"
+	reasonDataRead    = "a data source is not planned at L3: an unknown argument defers its read to apply, which L1 shows; " +
 		"a deferral by depends_on or by a pending change of a dependency is not modelled, so no claim that the read is not deferred can verify"
 )
 
@@ -74,9 +77,10 @@ func (it *item) line() int {
 
 // view is the parsed configuration of one module directory at one revision.
 type view struct {
-	items     map[string]*item
-	vars      map[string]string // variable name -> type constraint text
-	providers map[string]string // local name -> source
+	requiredProviders int // the required_providers blocks seen; Terraform takes one
+	items             map[string]*item
+	vars              map[string]string // variable name -> type constraint text
+	providers         map[string]string // local name -> source
 	// defaults are the defaults of the variables whose default is a bare
 	// literal: a quoted string with no interpolation or directive, true,
 	// false or null.
@@ -138,6 +142,10 @@ func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit
 			}
 			continue
 		}
+		if what := dropped(body, v); what != "" {
+			refuse(e.Path+" holds "+what+", which is not compared", "")
+			continue
+		}
 		v.files = append(v.files, viewFile{e.Path, body})
 		for _, it := range fileItems(e.Path, e.Data, body, v) {
 			if v.items[it.key] != nil {
@@ -151,6 +159,41 @@ func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit
 		return nil, whys[0], oneLimit(limits)
 	}
 	return v, "", ""
+}
+
+// dropped names what a file holds that fileItems does not keep, so a change to
+// it would be lost, or "". v counts the
+// required_providers blocks: a module has one.
+func dropped(body *hclsyntax.Body, v *view) string {
+	if len(body.Attributes) > 0 {
+		return "an argument outside any block"
+	}
+	for _, b := range body.Blocks {
+		switch b.Type {
+		case "locals", "terraform", "moved":
+			if len(b.Labels) > 0 {
+				return "a " + b.Type + " block with a label"
+			}
+		}
+		if b.Type == "locals" && len(b.Body.Blocks) > 0 {
+			return "a block inside locals"
+		}
+		if b.Type != "terraform" {
+			continue
+		}
+		for _, nb := range b.Body.Blocks {
+			if nb.Type != "required_providers" {
+				continue
+			}
+			if v.requiredProviders++; v.requiredProviders > 1 {
+				return "a second required_providers block"
+			}
+			if len(nb.Labels) > 0 || len(nb.Body.Blocks) > 0 {
+				return "a required_providers block with a label or a block"
+			}
+		}
+	}
+	return ""
 }
 
 // oneLimit returns the token when every cause has that one review tool
@@ -452,6 +495,9 @@ func (d *decomposer) alone(it *item, kind string) {
 	default:
 		s.cat = CatUnclassified
 	}
+	if (it.kind == itemVariable || it.kind == itemOutput) && !constantDescription(it) {
+		s.variable, s.levels, s.reason, s.noLevels = nil, nil, reasonDescription, true
+	}
 	if kind == KindRemoved {
 		s.b, s.rng = e, nil // a base range holds no head read
 	} else {
@@ -542,7 +588,7 @@ func providerLocal(it *item) string {
 
 // attrCategory is the category an argument of the item's kind forces, or ""
 // to classify its expressions. skip is set for an argument whose change has
-// no effect on behaviour.
+// no effect on behaviour while its value is a constant string.
 func attrCategory(kind, name string, top bool) (cat string, skip bool) {
 	if !top {
 		return "", false
@@ -551,14 +597,14 @@ func attrCategory(kind, name string, top bool) (cat string, skip bool) {
 	case itemVariable:
 		switch name {
 		case "description":
-			return "", true
+			return CatTypeValidation, true
 		case "default":
 			return CatDefault, false
 		}
 		return CatTypeValidation, false
 	case itemOutput:
 		if name == "description" {
-			return "", true
+			return CatLocalsOutputs, true
 		}
 		if name != "value" {
 			return CatLocalsOutputs, false
@@ -579,6 +625,27 @@ func attrCategory(kind, name string, top bool) (cat string, skip bool) {
 		return CatCountForEach, false
 	}
 	return "", false
+}
+
+// constantString reports an expression constant accepts whose value converts
+// to a string, or none at all: the subset of descriptions the classifier
+// supports. It cannot say what any other does.
+func constantString(x *exprInfo) bool {
+	if x == nil {
+		return true
+	}
+	v, ok := constant(x.expr, x.src)
+	if !ok || v.IsNull() {
+		return false
+	}
+	_, err := convert.Convert(v, cty.String)
+	return err == nil
+}
+
+// constantDescription reports a block whose description, if any, is constant.
+func constantDescription(it *item) bool {
+	a := it.block.Body.Attributes["description"]
+	return a == nil || constantString(&exprInfo{a.Expr, it.src})
 }
 
 // fallbackOf is the category of a changed expression of the item's kind
@@ -630,6 +697,11 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 		}
 		cat, skip := attrCategory(bi.kind, name, top)
 		if skip {
+			if !constantString(bx) || !constantString(hx) {
+				s := d.at(bi, hi, bb, hb, name, bx, hx)
+				s.cat, s.attr, s.rng, s.reason, s.noLevels = cat, name, nil, reasonDescription, true
+				d.add(s)
+			}
 			continue
 		}
 		forced := cat != ""
@@ -744,6 +816,7 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 		if same {
 			continue
 		}
+		n := len(d.out)
 		s := spec{addr: hi.addr, attr: attr, kind: kind, res: ctx}
 		s.file, s.line = hi.file, 0
 		if first.head != nil {
@@ -784,7 +857,10 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 		case strings.HasPrefix(k, "provisioner.") || k == "connection":
 			s.cat, s.reason, s.noLevels = CatUnclassified, reasonApplyTime, true
 			d.add(s)
-		case k == "lifecycle" && top:
+		case relabelled(bl, hl) || k == "lifecycle" && max(len(bl), len(hl)) > 1:
+			s.cat = CatUnclassified
+			d.add(s)
+		case k == "lifecycle" && top && (bi.kind == itemResource || bi.kind == itemData):
 			d.flat(bi, hi, bodyOf(first.base), bodyOf(first.head), CatLifecycle, attr)
 		case bi.kind == itemVariable && k == "validation" && top:
 			s.cat = CatTypeValidation
@@ -816,7 +892,40 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 			s.cat = CatUnclassified
 			d.add(s)
 		}
+		// Every difference is a trigger, whatever the cases above make of the
+		// group: an empty block has no
+		// argument to name.
+		if len(d.out) == n && canonicalBlocks(bl, bi.src) != canonicalBlocks(hl, hi.src) {
+			s.cat = CatUnclassified
+			d.add(s)
+		}
 	}
+}
+
+// canonicalBlocks is a key of a list of blocks that leaves out layout,
+// comments, the order of arguments and the order of blocks of other types.
+func canonicalBlocks(bl []*hclsyntax.Block, src []byte) string {
+	var b strings.Builder
+	for _, nb := range bl {
+		fmt.Fprintf(&b, "%q%q{%s", nb.Type, nb.Labels, withoutAttr(nb.Body, "", src, false))
+		g := groups(nb.Body)
+		for _, k := range slices.Sorted(maps.Keys(g)) {
+			b.WriteString(canonicalBlocks(g[k], src))
+		}
+		b.WriteString("}")
+	}
+	return b.String()
+}
+
+// relabelled reports two lists of nested blocks with other labels at one
+// position, which a comparison of their bodies does not see.
+func relabelled(bl, hl []*hclsyntax.Block) bool {
+	for i := range min(len(bl), len(hl)) {
+		if !slices.Equal(bl[i].Labels, hl[i].Labels) {
+			return true
+		}
+	}
+	return false
 }
 
 // onlyForEach reports two lists of one dynamic block group that differ

@@ -151,6 +151,11 @@ func ReadSites(t *Tree, lim Limits) (sites []ReadSite, complete bool, err error)
 	if err != nil {
 		return nil, false, err
 	}
+	links, err := linkSites(t, sites, lim)
+	if err != nil {
+		return nil, false, err
+	}
+	sites = append(sites, links...)
 	return sites, len(sites) <= lim.readSitesCap(), nil
 }
 
@@ -496,8 +501,8 @@ func iamRef(t hcl.Traversal) (string, bool) {
 // funcs adds the read function calls inside e, a template.
 func (s *siteScan) funcs(e hclsyntax.Expression) {
 	_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics { // the walker returns no diagnostics
-		if x, ok := n.(*hclsyntax.FunctionCallExpr); ok && readFuncs[x.Name] && len(x.Args) > 0 {
-			s.add(x.Name, x.Args[0], true)
+		if x, ok := n.(*hclsyntax.FunctionCallExpr); ok {
+			s.call(x)
 		}
 		return nil
 	})
@@ -515,9 +520,7 @@ func (s *siteScan) expr(e hclsyntax.Expression) {
 				s.refs[block] = true
 			}
 		case *hclsyntax.FunctionCallExpr:
-			if readFuncs[x.Name] && len(x.Args) > 0 {
-				s.add(x.Name, x.Args[0], true)
-			}
+			s.call(x)
 			if i, ok := goneArg[x.Name]; ok && i < len(x.Args) {
 				gone[x.Args[i]] = true
 			}
@@ -539,6 +542,39 @@ func (s *siteScan) expr(e hclsyntax.Expression) {
 		}
 		return nil
 	})
+}
+
+// call adds the read site of a call of a function in readFuncs, by its plain
+// name or in the core:: namespace.
+func (s *siteScan) call(x *hclsyntax.FunctionCallExpr) {
+	if name := strings.TrimPrefix(x.Name, "core::"); readFuncs[name] && len(x.Args) > 0 {
+		s.add(name, x.Args[0], true)
+	}
+}
+
+// linkSites returns a site that may read any file for each symbolic link of t
+// that one of sites may read, or read through: the link stands for another
+// file. It keeps the first such site of a link only, so another module that
+// reads the same link is not recorded as a reader, and it sees no link outside
+// t, such as one in a sibling of the module under review. A relative path is
+// resolved against the root of t and its examples only, so with a module root,
+// or in a submodule, a read by one misses a link inside the module too.
+func linkSites(t *Tree, sites []ReadSite, lim Limits) ([]ReadSite, error) {
+	roots := exampleRoots(t)
+	var out []ReadSite
+	for _, p := range t.Paths {
+		if t.Entries[p].Kind != KindSymlink {
+			continue
+		}
+		if err := lim.expired(); err != nil {
+			return nil, err
+		}
+		if i := slices.IndexFunc(sites, func(s ReadSite) bool { return s.ReachesDir(p, roots) }); i >= 0 {
+			s := sites[i]
+			out = append(out, ReadSite{File: s.File, Line: s.Line, Kind: "link", Anchor: AnchorNone, Dir: s.Dir})
+		}
+	}
+	return out, nil
 }
 
 // goneArg is, by built-in function, the index of the argument whose text
@@ -622,8 +658,10 @@ func pathAnchor(x *hclsyntax.ScopeTraversalExpr) string {
 }
 
 // Reaches reports whether the site may read p. roots are the directories a
-// root-anchored path may be relative to.
+// root-anchored path may be relative to. Letter case does not count: a disk may
+// ignore it.
 func (s ReadSite) Reaches(p string, roots []string) bool {
+	p = strings.ToLower(p)
 	bases := roots
 	switch s.Anchor {
 	case AnchorNone:
@@ -632,7 +670,7 @@ func (s ReadSite) Reaches(p string, roots []string) bool {
 		bases = []string{s.Dir}
 	}
 	for _, base := range bases {
-		full := path.Join(base, s.Text)
+		full := strings.ToLower(path.Join(base, s.Text))
 		switch {
 		case full == ".." || strings.HasPrefix(full, "../"):
 			return true // it leaves the tree and may come back in by any path
@@ -654,7 +692,7 @@ func (s ReadSite) ReachesDir(p string, roots []string) bool {
 		bases = []string{s.Dir}
 	}
 	for _, base := range bases {
-		if strings.HasPrefix(path.Join(base, s.Text), p+"/") {
+		if strings.HasPrefix(strings.ToLower(path.Join(base, s.Text)), strings.ToLower(p)+"/") {
 			return true
 		}
 	}
