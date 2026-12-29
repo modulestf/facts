@@ -96,3 +96,17 @@ func TestBehaviourCLIMerged(t *testing.T) {
 		t.Errorf("exit %d, stderr %q, stdout:\n%s", code, errOut, out)
 	}
 }
+
+// TestValueSweepExample: the example report with a value sweep is one
+// claims-eval reads, so it lists exactly the engine's own cases.
+func TestValueSweepExample(t *testing.T) {
+	code, out, errOut := runCLI([]string{"claims-eval", "--behaviour", "../../schema/examples/behaviour.valid.value-sweep.json",
+		"--ladder", "../../schema/examples/ladder-record.valid.json", "--json", "--head-sha", strings.Repeat("0", 40), "--base-sha", strings.Repeat("1", 40)})
+	var r behaviour.EvalReport
+	if err := json.Unmarshal([]byte(out), &r); code != exitClean || err != nil {
+		t.Fatalf("exit %d, stderr %q, %v", code, errOut, err)
+	}
+	if len(r.Triggers) != 1 || r.Triggers[0].State != behaviour.StateUnverifiable {
+		t.Errorf("with no run of the sweep: %+v", r.Triggers)
+	}
+}

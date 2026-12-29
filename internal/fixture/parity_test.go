@@ -93,3 +93,18 @@ func reason(p *string) string {
 	}
 	return strings.TrimSpace(*p)
 }
+
+// TestValueSweepTypesAreCurated: a type the classifier sweeps is one the
+// checker takes at L3.
+func TestValueSweepTypesAreCurated(t *testing.T) {
+	t.Parallel()
+	types := behaviour.ValueSweepTypes()
+	if len(types) == 0 {
+		t.Error("no type has a value sweep")
+	}
+	for _, typ := range types {
+		if _, ok := curated[typ]; !ok {
+			t.Errorf("%s has a value sweep and is no curated fixture type", typ)
+		}
+	}
+}

@@ -144,6 +144,31 @@ func TestCheckPositiveL3DBInstance(t *testing.T) {
 	}
 }
 
+// aws_iam_policy is curated for the value sweep of its tags. Argument audit
+// against the hashicorp/aws 6.70.0 schema: 9 settable arguments, none reads a
+// local file, and path, an IAM path, is refused by name with the file ones.
+func TestCheckPositiveL3IAMPolicy(t *testing.T) {
+	t.Parallel()
+	check := func(body, service string) bool {
+		t.Helper()
+		dir := t.TempDir()
+		src := strings.Replace(strings.Replace(l3TF, l3Resource, "resource \"aws_iam_policy\" \"this\" {\n"+body+"}\n", 1), "rds ", service+" ", 1)
+		mustDo(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte(src), 0o644))
+		r, err := Check(Options{Dir: dir, Level: "L3", Resource: "aws_iam_policy", Pins: testPins})
+		mustDo(t, err)
+		return r.OK
+	}
+	if !check("  policy = \"{}\"\n  tags = null\n", "iam") {
+		t.Error("the policy with tags is refused")
+	}
+	if check("  policy = \"{}\"\n", "rds") {
+		t.Error("no iam endpoint passes")
+	}
+	if check("  policy = \"{}\"\n  path = \"/x/\"\n", "iam") {
+		t.Error("the path argument passes")
+	}
+}
+
 // The tree hash covers names, modes and contents, and nothing else.
 func TestTreeSHA256(t *testing.T) {
 	t.Parallel()

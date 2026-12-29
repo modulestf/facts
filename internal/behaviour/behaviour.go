@@ -36,6 +36,7 @@ type classifier struct {
 	unreadable bool            // no tree reads a file or holds a link
 	outputs    map[string]bool // file -> addedOutputCovered
 	renamed    map[string]bool // head path of a renamed entry
+	sweeps     map[int]string  // sid -> argument type of a value sweep
 }
 
 // change is one changed tree entry.
@@ -124,6 +125,7 @@ func (c *classifier) run() (*Report, error) {
 	}
 	specs = append(specs, readTF(changes, specs, sc)...)
 	c.follow(specs)
+	c.sweeps = c.valueSweeps(specs)
 	return c.report(changes, specs, inert), nil
 }
 
@@ -524,6 +526,8 @@ func (c *classifier) trigger(s spec) Trigger {
 	switch {
 	case s.levels != nil:
 		t.Levels = append(t.Levels, s.levels...)
+	case c.sweeps[s.sid] != "":
+		t.Levels, t.ValueSweep = append(t.Levels, LevelL3, LevelL4), newValueSweep(c.sweeps[s.sid])
 	case !s.noLevels:
 		t.Levels = append(t.Levels, levelsOf[s.cat]...)
 	}

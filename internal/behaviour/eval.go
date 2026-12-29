@@ -199,6 +199,9 @@ func ReadBehaviour(file string) (*Report, error) {
 			}
 			cases[c.ID] = true
 		}
+		if !validValueSweep(t) {
+			return nil, fmt.Errorf("behaviour: trigger %s has a malformed value sweep", t.ID)
+		}
 	}
 	return &r, nil
 }
@@ -306,8 +309,16 @@ func Evaluate(b *Report, l *Ladder, claims []Claim, discarded []Discarded) *Eval
 	byTrigger := map[string][]ClaimState{}
 	claimsOf := map[string][]Claim{}
 	verified := map[string]bool{}
+	triggers := map[string]Trigger{}
+	for _, t := range b.Triggers {
+		triggers[t.ID] = t
+	}
 	for _, c := range claims {
-		state, why := evalClaim(c, l)
+		t := triggers[c.Node]
+		state, why := evalClaim(c, t.Levels, l)
+		if t.ValueSweep != nil {
+			state, why = evalSweptClaim(c, t, l)
+		}
 		cs := ClaimState{ClaimID: c.ClaimID, State: state, Reason: why, TriggerID: c.Node, Revision: c.Revision}
 		r.Claims = append(r.Claims, cs)
 		byTrigger[c.Node] = append(byTrigger[c.Node], cs)
@@ -432,7 +443,11 @@ func evalTrigger(t Trigger, l *Ladder, states []ClaimState, claims []Claim, veri
 	// another.
 	var why []string
 	sweepOK, done := true, ""
-	if slices.Contains(t.Levels, LevelL1) || slices.Contains(t.Levels, LevelL2) || slices.Contains(t.Levels, LevelL3) {
+	if t.ValueSweep != nil {
+		if w := decideValueSweep(t, l); w != "" {
+			sweepOK, why = false, append(why, w)
+		}
+	} else if slices.Contains(t.Levels, LevelL1) || slices.Contains(t.Levels, LevelL2) || slices.Contains(t.Levels, LevelL3) {
 		res := sweep(t, l, claims, verified)
 		ts.Changes = res.changes
 		ts.Outstanding = []string{}
@@ -618,8 +633,10 @@ const (
 	vUnknown // about the claim, but its value cannot decide it
 )
 
-// evalClaim decides one claim from the valid runs at its levels.
-func evalClaim(c Claim, l *Ladder) (string, string) {
+// evalClaim decides one claim from the valid runs at its predicate's levels.
+// A run at a level its trigger does not select may refute it, never support
+// it.
+func evalClaim(c Claim, selected []string, l *Ladder) (string, string) {
 	levels := predicateLevels[c.PredicateType]
 	if slices.Contains(neverFromL2, c.PredicateType) {
 		levels = slices.DeleteFunc(slices.Clone(levels), func(lv string) bool { return lv == LevelL2 })
@@ -642,7 +659,9 @@ func evalClaim(c Claim, l *Ladder) (string, string) {
 			case vContradict:
 				return StateRefuted, fmt.Sprintf("%s %s case %q contradicts it", r.Level, c.Revision, o.Case)
 			case vSupport:
-				support++
+				if slices.Contains(selected, r.Level) {
+					support++
+				}
 			case vUnknown:
 				unknown++
 			}

@@ -151,7 +151,8 @@ Top-level blocks: terraform (required_providers entries equal to a pin of
 --pins, nothing else), variable, locals, output, provider (the arguments its
 allowlist names, literal values only) and resource of type terraform_data.
 L1 uses the built-in provider only. L3 adds exactly one resource of the
-curated --resource type (aws_rds_cluster or aws_db_instance) and a
+curated --resource type (aws_rds_cluster, aws_db_instance or
+aws_iam_policy) and a
 provider "aws" block that must
 set region, fake credentials, every skip_* flag to true and endpoints at
 http://127.0.0.1:1 or http://[::1]:1, the service under test included.
@@ -202,7 +203,7 @@ Exit codes:
   mtf-facts fixture-check scratch/l3 --level L3 --resource aws_rds_cluster \
     --pins pins.json --json`
 	fixtureCheckLevelUsage    = "grammar `level` of the tree"
-	fixtureCheckResourceUsage = "resource `type` under test, at L3 (aws_rds_cluster or aws_db_instance)"
+	fixtureCheckResourceUsage = "resource `type` under test, at L3 (aws_rds_cluster, aws_db_instance or aws_iam_policy)"
 	fixtureCheckPinsUsage     = "pins `file`, {\"providers\":[{\"source\",\"version\"}]}, of the provider versions the host installed"
 	fixtureCheckJSONUsage     = "write the result as JSON"
 	fixtureCheckExpectUsage   = "manifest `file` of the block set and single expressions the template wrote"
