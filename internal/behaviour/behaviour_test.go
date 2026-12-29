@@ -445,6 +445,53 @@ func TestCategories(t *testing.T) {
 	}
 }
 
+// TestDescriptionMustBeConstant: a description change is inert only when the
+// head's value is a constant Terraform reads as a string. Any other
+// expression stops the module from loading.
+func TestDescriptionMustBeConstant(t *testing.T) {
+	blocks := []struct{ name, open, cat string }{
+		{"variable", "variable \"d\" {\n  type = string\n", CatTypeValidation},
+		{"output", "output \"d\" {\n  value = 1\n", CatLocalsOutputs},
+	}
+	cases := []struct {
+		name, base, head string
+		inert            bool
+	}{
+		{"string", `"a"`, `"b"`, true},
+		{"added", "", `"b"`, true},
+		{"removed", `"a"`, "", true},
+		{"heredoc", `"a"`, "<<-EOT\n    b\n  EOT", true},
+		{"escaped template", `"a"`, `"$${var.x}"`, true},
+		{"number", `"a"`, `5`, true},
+		{"reference made constant", `"${var.x}"`, `"b"`, true},
+		{"variable", `"a"`, `var.x`, false},
+		{"interpolation", `"a"`, `"b ${var.x}"`, false},
+		{"bare word", `"a"`, `b`, false},
+		{"function", `"a"`, `upper("b")`, false},
+		{"null", `"a"`, `null`, false},
+		{"list", `"a"`, `["b"]`, false},
+	}
+	for _, b := range blocks {
+		for _, c := range cases {
+			t.Run(b.name+"/"+c.name, func(t *testing.T) {
+				src := func(v string) map[string]string {
+					if v != "" {
+						v = "  description = " + v + "\n"
+					}
+					return map[string]string{"main.tf": b.open + v + "}\n"}
+				}
+				r := runPair(t, src(c.base), src(c.head), "")
+				if r.Inert != c.inert {
+					t.Fatalf("inert %v, want %v: %s", r.Inert, c.inert, mustJSON(t, r))
+				}
+				if !c.inert && (len(r.Triggers) != 1 || r.Triggers[0].Category != b.cat || str(r.Triggers[0].Attribute) != "description") {
+					t.Errorf("want one %s trigger at description: %s", b.cat, mustJSON(t, r))
+				}
+			})
+		}
+	}
+}
+
 func TestImpureNotPure(t *testing.T) {
 	r := runPair(t, map[string]string{"main.tf": `locals { x = var.a }` + "\n"},
 		map[string]string{"main.tf": `locals { x = timestamp() }` + "\n"}, "")

@@ -12,6 +12,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/modulestf/facts/internal/facts"
 	"github.com/modulestf/facts/internal/hclnorm"
+	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 )
 
 // Item kinds of a module view.
@@ -542,7 +544,7 @@ func providerLocal(it *item) string {
 
 // attrCategory is the category an argument of the item's kind forces, or ""
 // to classify its expressions. skip is set for an argument whose change has
-// no effect on behaviour.
+// no effect on behaviour while its value is a constant string.
 func attrCategory(kind, name string, top bool) (cat string, skip bool) {
 	if !top {
 		return "", false
@@ -551,14 +553,14 @@ func attrCategory(kind, name string, top bool) (cat string, skip bool) {
 	case itemVariable:
 		switch name {
 		case "description":
-			return "", true
+			return CatTypeValidation, true
 		case "default":
 			return CatDefault, false
 		}
 		return CatTypeValidation, false
 	case itemOutput:
 		if name == "description" {
-			return "", true
+			return CatLocalsOutputs, true
 		}
 		if name != "value" {
 			return CatLocalsOutputs, false
@@ -579,6 +581,21 @@ func attrCategory(kind, name string, top bool) (cat string, skip bool) {
 		return CatCountForEach, false
 	}
 	return "", false
+}
+
+// constantString reports an expression Terraform can read with no reference
+// and no function as a string, as it reads a description, or none at all. Any
+// other description is an error that stops the module from loading.
+func constantString(x *exprInfo) bool {
+	if x == nil {
+		return true
+	}
+	v, diags := x.expr.Value(nil)
+	if diags.HasErrors() {
+		return false
+	}
+	s, err := convert.Convert(v, cty.String)
+	return err == nil && s.IsKnown() && !s.IsNull()
 }
 
 // fallbackOf is the category of a changed expression of the item's kind
@@ -629,7 +646,7 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 			continue
 		}
 		cat, skip := attrCategory(bi.kind, name, top)
-		if skip {
+		if skip && constantString(hx) {
 			continue
 		}
 		forced := cat != ""

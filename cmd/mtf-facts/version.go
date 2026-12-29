@@ -88,6 +88,10 @@ var behaviourFeatures = []string{
 	// for_each at the head with the inputs and references it reads
 	// (internal/behaviour TestResourceGate).
 	"behaviour.resource-gate",
+	// A changed variable or output description is inert only when the head's
+	// value is a constant string, which is all Terraform reads there
+	// (internal/behaviour TestDescriptionMustBeConstant).
+	"behaviour.constant-description",
 	// The lint report carries in_repo_downgrade, the module areas whose
 	// listed candidates the in-repo profile downgrades to MEDIUM
 	// (internal/facts TestModuleCallersMonorepo, TestInRepoDowngradeConditions,

@@ -20,8 +20,8 @@ when no read site in either revision's configuration can reach it, every
 a path is one, except an IAM path that goes only to the path or path_prefix
 of aws_iam_* blocks no expression reads by path or path_prefix, and a string a function only looks for or
 removes, such as the "/" of replace(var.name, "/", "-"). A .tf file is inert
-when its change is only comments, layout or blocks moved between files of one
-directory. Every other change is
+when its change is only comments, layout, blocks moved between files of one
+directory, or a variable or output description that is a constant string. Every other change is
 decomposed into triggers, one per AST-level change with one category, and
 each trigger selects its levels: L1 offline expression evaluation, L3 curated
 provider fixtures, L4 the example plans, or compat for a version floor. A
