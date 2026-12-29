@@ -33,9 +33,8 @@ const (
 )
 
 const (
-	reasonMoved = "a moved or renamed address needs prior state, so it stays unverifiable"
-	// reasonDescription: no run of the module can show anything.
-	reasonDescription = "a description is not a constant string, which Terraform refuses, so the module does not load"
+	reasonMoved       = "a moved or renamed address needs prior state, so it stays unverifiable"
+	reasonDescription = "a description is not a plain constant string at both revisions; it is not evaluated here, and Terraform refuses one that reads a value or calls a function"
 	reasonApplyTime   = "a provisioner or connection runs at apply time, which no plan shows, so it stays unverifiable"
 	reasonDataRead    = "a data source is not planned at L3: an unknown argument defers its read to apply, which L1 shows; " +
 		"a deferral by depends_on or by a pending change of a dependency is not modelled, so no claim that the read is not deferred can verify"
@@ -629,8 +628,9 @@ func attrCategory(kind, name string, top bool) (cat string, skip bool) {
 }
 
 // constantString reports an expression constant accepts whose value converts
-// to a string, or none at all: what Terraform reads as a description. Any
-// other description stops the module from loading.
+// to a string, or none at all. Terraform reads such a description, and refuses
+// any other but a constant for expression or splat, which constant does not
+// evaluate.
 func constantString(x *exprInfo) bool {
 	if x == nil {
 		return true
@@ -817,6 +817,7 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 		if same {
 			continue
 		}
+		n := len(d.out)
 		s := spec{addr: hi.addr, attr: attr, kind: kind, res: ctx}
 		s.file, s.line = hi.file, 0
 		if first.head != nil {
@@ -860,7 +861,7 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 		case relabelled(bl, hl) || k == "lifecycle" && max(len(bl), len(hl)) > 1:
 			s.cat = CatUnclassified
 			d.add(s)
-		case k == "lifecycle" && top:
+		case k == "lifecycle" && top && (bi.kind == itemResource || bi.kind == itemData):
 			d.flat(bi, hi, bodyOf(first.base), bodyOf(first.head), CatLifecycle, attr)
 		case bi.kind == itemVariable && k == "validation" && top:
 			s.cat = CatTypeValidation
@@ -892,7 +893,29 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 			s.cat = CatUnclassified
 			d.add(s)
 		}
+		// Every difference is a trigger, whatever the cases above make of the
+		// group: an empty block, or one Terraform refuses there, has no
+		// argument to name.
+		if len(d.out) == n && canonicalBlocks(bl, bi.src) != canonicalBlocks(hl, hi.src) {
+			s.cat = CatUnclassified
+			d.add(s)
+		}
 	}
+}
+
+// canonicalBlocks is a key of a list of blocks that leaves out layout,
+// comments, the order of arguments and the order of blocks of other types.
+func canonicalBlocks(bl []*hclsyntax.Block, src []byte) string {
+	var b strings.Builder
+	for _, nb := range bl {
+		fmt.Fprintf(&b, "%q%q{%s", nb.Type, nb.Labels, withoutAttr(nb.Body, "", src, false))
+		g := groups(nb.Body)
+		for _, k := range slices.Sorted(maps.Keys(g)) {
+			b.WriteString(canonicalBlocks(g[k], src))
+		}
+		b.WriteString("}")
+	}
+	return b.String()
 }
 
 // relabelled reports two lists of nested blocks with other labels at one

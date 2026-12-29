@@ -549,10 +549,10 @@ func TestNewBlockWithRefusedDescription(t *testing.T) {
 	}
 }
 
-// TestRefusedShapes: a shape Terraform refuses and the comparison by block
-// would drop is a trigger, whichever revision holds it.
+// TestRefusedShapes: a shape Terraform refuses, or an empty block, that the
+// comparison by argument would drop is a trigger, whichever revision holds it.
 func TestRefusedShapes(t *testing.T) {
-	const good = "variable \"d\" {\n  type = string\n}\nlocals {\n  a = 1\n}\nterraform {\n  required_providers {\n    aws = {\n      source = \"hashicorp/aws\"\n    }\n    random = {\n      source = \"hashicorp/random\"\n    }\n  }\n}\n" +
+	const good = "variable \"d\" {\n  type = string\n}\noutput \"o\" {\n  value = 1\n}\nlocals {\n  a = 1\n}\nterraform {\n  required_providers {\n    aws = {\n      source = \"hashicorp/aws\"\n    }\n    random = {\n      source = \"hashicorp/random\"\n    }\n  }\n}\n" +
 		"resource \"aws_s3_bucket\" \"b\" {\n  x {\n    y = 1\n  }\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n"
 	for name, edit := range map[string][2]string{
 		"a root argument":                   {"locals {\n", "description = \"x\"\nlocals {\n"},
@@ -563,6 +563,13 @@ func TestRefusedShapes(t *testing.T) {
 		"a second required_providers block": {"    random = {", "  }\n  required_providers {\n    random = {"},
 		"a label on a nested block":         {"  x {", "  x \"l\" {"},
 		"a label on lifecycle":              {"lifecycle {", "lifecycle \"l\" {"},
+		"an empty lifecycle in a variable":  {"  type = string\n", "  type = string\n  lifecycle {}\n"},
+		"a lifecycle in a variable":         {"  type = string\n", "  type = string\n  lifecycle {\n    ignore_changes = []\n  }\n"},
+		"an unknown block in a variable":    {"  type = string\n", "  type = string\n  x {}\n"},
+		"an empty lifecycle in an output":   {"  value = 1\n", "  value = 1\n  lifecycle {}\n"},
+		"an empty labelled lifecycle":       {"  x {\n", "  lifecycle \"l\" {}\n  x {\n"},
+		"an empty block in lifecycle":       {"    prevent_destroy = true\n", "    prevent_destroy = true\n    x {}\n"},
+		"an empty nested block":             {"    y = 1\n", "    y = 1\n    z {}\n"},
 		"a second lifecycle block":          {"  lifecycle {", "  lifecycle {\n    prevent_destroy = true\n  }\n  lifecycle {"},
 	} {
 		bad := strings.Replace(good, edit[0], edit[1], 1)
@@ -598,6 +605,19 @@ func TestIndirectReads(t *testing.T) {
 		"a tail of another extension":     {map[string]string{"o.tf": out(`file("${path.module}/docs/${var.p}.json")`), "docs/x.json": ""}, true},
 		"an ARN":                          {map[string]string{"o.tf": out(`"arn:aws:iam::aws:policy/${var.p}"`), "docs/x.txt": ""}, true},
 		"a name with a prefix":            {map[string]string{"o.tf": out(`"queue-${var.p}"`), "docs/x.txt": ""}, true},
+		"a namespaced function":           {map[string]string{"o.tf": out(`core::file(var.p)`)}, false},
+		"a namespaced template":           {map[string]string{"o.tf": out(`core::templatefile("${path.module}/t.tpl", {})`), "t.tpl": `${core::file("variables.tf")}`}, false},
+		"a call in a template":            {map[string]string{"o.tf": out(`templatefile("${path.module}/t.tpl", {})`), "t.tpl": `${core::file("variables.tf")}`}, false},
+		"a provider's function":           {map[string]string{"o.tf": out(`provider::x::read("a")`)}, false},
+		"a template string":               {map[string]string{"o.tf": out(`templatestring(var.p, {})`)}, false},
+		"another namespaced function":     {map[string]string{"o.tf": out(`core::upper(var.p)`)}, true},
+		"a template in a template":        {map[string]string{"o.tf": out(`file("${"docs/${var.p}"}")`), "docs/x.txt": ""}, false},
+		"a path in parentheses":           {map[string]string{"o.tf": out(`file(("docs/${var.p}"))`), "docs/x.txt": ""}, false},
+		"the file in another letter case": {map[string]string{"o.tf": out(`file("${path.module}/VARIABLES.tf")`)}, false},
+		"a link in another letter case":   {map[string]string{"o.tf": out(`file("ALIAS.txt")`), "alias.txt": "->variables.tf"}, false},
+		"a backslash path":                {map[string]string{"o.tf": out(`file("docs\\..\\variables.tf")`)}, false},
+		"a dynamic fileset pattern":       {map[string]string{"o.tf": out(`fileset("${path.module}/docs", var.p)`), "docs/x.txt": ""}, false},
+		"a literal fileset":               {map[string]string{"o.tf": out(`fileset("${path.module}/docs", "*.txt")`), "docs/x.txt": ""}, true},
 		"a climbing template beside docs": {map[string]string{"o.tf": out(`templatefile("${path.module}/t/${var.p}.tpl", {})`), "t/x.tpl": "a"}, true},
 	} {
 		t.Run(name, func(t *testing.T) {

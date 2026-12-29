@@ -114,7 +114,7 @@ func varReads(v *view, name string) (reads []varRead, fileCalls, ok bool) {
 	for _, f := range v.files {
 		var calls []hcl.Range
 		_ = hclsyntax.VisitAll(f.body, func(n hclsyntax.Node) hcl.Diagnostics {
-			if fc, isCall := n.(*hclsyntax.FunctionCallExpr); isCall && fileFuncs[fc.Name] {
+			if fc, isCall := n.(*hclsyntax.FunctionCallExpr); isCall && fileFuncs[strings.TrimPrefix(fc.Name, "core::")] {
 				calls = append(calls, fc.Range())
 			}
 			return nil
