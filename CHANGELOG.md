@@ -1,3 +1,12 @@
+## [0.23.2](https://github.com/modulestf/facts/compare/v0.23.1...v0.23.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **behaviour:** Report lost block differences and indirect file reads as changes ([#171](https://github.com/modulestf/facts/issues/171)) ([70b1027](https://github.com/modulestf/facts/commit/70b10270f623a29d6e0133a104609644d784eb49))
+
+
+
 ## [0.23.1](https://github.com/modulestf/facts/compare/v0.23.0...v0.23.1) (2026-12-29)
 
 
