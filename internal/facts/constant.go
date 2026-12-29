@@ -19,8 +19,9 @@ const (
 	// A file that holds a larger one is refused as over a parser limit, so no
 	// reader of a parsed file meets one.
 	maxNumberBits = 1024
-	// maxConstantBits bounds the exponents of all numbers in one constant,
-	// summed, which bounds any result of arithmetic on them.
+	// maxConstantBits bounds the exponents of all numbers in one constant, or
+	// in all the defaults of one type constraint, summed, which bounds any
+	// result of arithmetic on them.
 	maxConstantBits = 1 << 18
 	// maxTemplateDepth bounds templates inside templates, each of which copies
 	// the text of those inside it. Nested directives open no bracket, so the
@@ -62,7 +63,8 @@ func numberBits(f *big.Float) int {
 // or false when it is anything else, does not evaluate or is not wholly known.
 // Every evaluation of text from an input tree goes through it or
 // TypeConstraint: the evaluator takes no deadline, so the expression is judged
-// by its syntax first. A for expression or directive takes time exponential in its nesting.
+// by its syntax first. A for expression or directive takes time exponential in
+// its nesting.
 func Constant(e hclsyntax.Expression) (cty.Value, bool) {
 	if !boundedSyntax(e) {
 		return cty.NilVal, false
@@ -78,30 +80,36 @@ func Constant(e hclsyntax.Expression) (cty.Value, bool) {
 // does not parse, or whose optional() default is no Constant: reading the
 // constraint evaluates it.
 func TypeConstraint(e hclsyntax.Expression) (ty cty.Type, ok bool) {
-	bounded := true
-	_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics { // the walker returns no diagnostics
-		if c, isCall := n.(*hclsyntax.FunctionCallExpr); isCall && len(c.Args) > 1 {
-			for _, a := range c.Args[1:] {
-				bounded = bounded && boundedSyntax(a)
-			}
-		}
-		return nil
-	})
-	if !bounded {
+	if !boundedDefaults(e) {
 		return cty.NilType, false
 	}
 	ty, _, diags := typeexpr.TypeConstraintWithDefaults(e)
 	return ty, !diags.HasErrors()
 }
 
-// boundedSyntax reports an expression whose evaluation takes work in
-// proportion to its text: no reference, function call, for expression, splat
+// boundedDefaults reports a type constraint whose optional() defaults are
+// within the limits, one budget for them all.
+func boundedDefaults(e hclsyntax.Expression) bool {
+	var defaults []hclsyntax.Expression
+	_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics { // the walker returns no diagnostics
+		if c, ok := n.(*hclsyntax.FunctionCallExpr); ok && len(c.Args) > 1 {
+			defaults = append(defaults, c.Args[1:]...)
+		}
+		return nil
+	})
+	return boundedSyntax(defaults...)
+}
+
+// boundedSyntax reports expressions whose evaluation together takes work in
+// proportion to their text: no reference, function call, for expression, splat
 // or index, so each part is visited once; templates nested no deeper than
 // maxTemplateDepth; numbers within the limits; and no string that arithmetic
 // would read as a number, which no limit has seen.
-func boundedSyntax(e hclsyntax.Expression) bool {
+func boundedSyntax(es ...hclsyntax.Expression) bool {
 	w := &boundedWalk{ok: true}
-	_ = hclsyntax.Walk(e, w) // the walker returns no diagnostics
+	for _, e := range es {
+		_ = hclsyntax.Walk(e, w) // the walker returns no diagnostics
+	}
 	return w.ok
 }
 

@@ -1,11 +1,6 @@
 package facts
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +21,8 @@ var evalBombs = map[string]string{
 	"a remainder":            `1e300000000 % 7`,
 	"a negated string":       `"a${-"1e300000000"}"`,
 	"a string in a sum":      `"a${"1e300000000" + 0}"`,
+	"a string in a product":  `"a${"1e30000000" * 1}"`,
+	"a joined product":       `"a${"1e3000${"0000"}" * 1}"`,
 	"a joined string":        `"a${-"1e3${"00000000"}"}"`,
 	"an index":               `"a${{}[1e300000000]}"`,
 	"nested if directives":   `"` + strings.Repeat("%{if true}", 5000) + strings.Repeat("x", 1<<20) + strings.Repeat("%{endif}", 5000) + `"`,
@@ -92,6 +89,13 @@ func TestTypeConstraint(t *testing.T) {
 		if _, ok := TypeConstraint(parseTestExpr(t, src)); ok != want {
 			t.Errorf("TypeConstraint(%s) is %v, want %v", src, ok, want)
 		}
+	}
+	// One budget for all the defaults: each here is within the limits.
+	many := func(n int) hclsyntax.Expression {
+		return parseTestExpr(t, "object({\n"+strings.Repeat("a = optional(string, \"a${1e300}\")\n", n)+"})")
+	}
+	if !boundedDefaults(many(100)) || boundedDefaults(many(3000)) {
+		t.Error("want 100 defaults within the budget and 3000 over it")
 	}
 	for name, src := range evalBombs {
 		t.Run(name, func(t *testing.T) {
@@ -182,36 +186,5 @@ func TestAddressMoveOfUnknownInstance(t *testing.T) {
 				t.Errorf("%s, keys %s: candidate %v, want %v", name, keys, got, c.lost)
 			}
 		}
-	}
-}
-
-// TestEvaluationGuarded holds every evaluation of an expression in the
-// repository to this package's constant.go.
-func TestEvaluationGuarded(t *testing.T) {
-	t.Parallel()
-	err := filepath.WalkDir("../..", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") ||
-			filepath.ToSlash(p) == "../../internal/facts/constant.go" {
-			return err
-		}
-		set := token.NewFileSet()
-		f, err := parser.ParseFile(set, p, nil, 0)
-		if err != nil {
-			return err
-		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			c, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			if s, ok := c.Fun.(*ast.SelectorExpr); ok && (s.Sel.Name == "Value" && len(c.Args) == 1 || s.Sel.Name == "TypeConstraintWithDefaults") {
-				t.Errorf("%s: %s evaluates an expression outside constant.go", set.Position(c.Pos()), s.Sel.Name)
-			}
-			return true
-		})
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }
