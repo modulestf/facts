@@ -522,6 +522,9 @@ func covered(t Trigger, l *Ladder) (ok bool, why string, arg bool) {
 	if t.Address == nil {
 		return false, "the trigger has no address a plan can show", false
 	}
+	if strings.Contains(deref(t.Reason), reasonBlock) {
+		return false, reasonBlock, false
+	}
 	addr := *t.Address
 	dir := path.Dir(t.File)
 	// The classifier gives L4 to an output the change adds to an example

@@ -1,0 +1,169 @@
+package behaviour
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestBlockEvidence: a plan that lists a block type covers a changed block
+// only when that block alone can have made it.
+func TestBlockEvidence(t *testing.T) {
+	t.Parallel()
+	dyn := func(typ, each, body string) string {
+		return "  dynamic \"" + typ + "\" {\n    for_each = " + each + "\n    content {\n" + body + "    }\n  }\n"
+	}
+	static := func(id string) string { return "  rule {\n    id = \"" + id + "\"\n  }\n" }
+	arg := func(v string) string { return "      id = " + v + "\n" }
+	inner := func(each string) string {
+		return "      dynamic \"filter\" {\n        for_each = " + each + "\n        content {}\n      }\n"
+	}
+	wrapped := func(each string) string { return "      and {\n" + inner(each) + "      }\n" }
+	labelled := func(label, each string) string { return "      and \"" + label + "\" {\n" + inner(each) + "      }\n" }
+	escape := "  _ {\n" + static("a") + "  }\n"
+	cases := []struct {
+		name, base, head string
+		attr             string
+		want             string // the state with rule planned
+		reason           string
+	}{
+		{"a changed label on the one static block", "  rule \"a\" {}\n", "  rule \"b\" {}\n", "rule", StateCovered, ""},
+		{"a changed label on one of two static blocks", "  rule \"a\" {}\n  rule \"x\" {}\n", "  rule \"b\" {}\n  rule \"x\" {}\n", "rule", StateUnverifiable, reasonBlock},
+		{"a changed label on a static block inside a block", "  rule {\n    in \"a\" {}\n  }\n", "  rule {\n    in \"b\" {}\n  }\n", "rule.in", StateUnverifiable, reasonBlock},
+		{"an empty lifecycle block added", "", "  lifecycle {}\n", "lifecycle", StateUnverifiable, ""},
+		{"one dynamic block", dyn("rule", "var.a", arg("1")), dyn("rule", "var.a", arg("2")), "dynamic.rule", StateCovered, ""},
+		{"a dynamic block of another type beside it", dyn("rule", "var.a", arg("1")) + dyn("other", "var.a", ""),
+			dyn("rule", "var.a", arg("2")) + dyn("other", "var.a", ""), "dynamic.rule", StateCovered, ""},
+		{"dynamic added beside a static block", static("a"), static("a") + dyn("rule", "var.a", arg("1")), "dynamic.rule", StateUnverifiable, reasonBlock},
+		{"dynamic changed beside a static block", static("a") + dyn("rule", "var.a", arg("1")), static("a") + dyn("rule", "var.a", arg("2")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"dynamic changed beside another dynamic block", dyn("rule", "var.a", arg("1")) + dyn("rule", "var.b", ""),
+			dyn("rule", "var.a", arg("2")) + dyn("rule", "var.b", ""), "dynamic.rule", StateUnverifiable, reasonBlock},
+		{"dynamic removed beside a static block", static("a") + dyn("rule", "var.a", arg("1")), static("a"), "dynamic.rule", StateUnverifiable, reasonBlock},
+		{"static removed beside a dynamic block", static("a") + dyn("rule", "var.a", ""), dyn("rule", "var.a", ""), "rule", StateUnverifiable, reasonBlock},
+		{"second static removed", static("a") + static("b"), static("a"), "rule", StateUnverifiable, reasonBlock},
+		// A static block is always made.
+		{"static changed beside a dynamic block", static("a") + dyn("rule", "var.a", ""), static("b") + dyn("rule", "var.a", ""), "rule.id", StateCovered, ""},
+		{"static added beside a dynamic block", dyn("rule", "var.a", ""), static("a") + dyn("rule", "var.a", ""), "rule", StateUnverifiable, reasonBlock},
+		{"second static added", static("a"), static("a") + static("b"), "rule", StateUnverifiable, reasonBlock},
+		{"static added alone", "", static("a"), "rule", StateCovered, ""},
+		{"dynamic added alone", "", dyn("rule", "var.a", arg("1")), "dynamic.rule", StateCovered, ""},
+		{"dynamic in place of the static block", static("a"), dyn("rule", "var.a", arg("1")), "dynamic.rule", StateUnverifiable, reasonBlock},
+		{"first of two dynamic blocks removed", dyn("rule", "var.a", arg("1")) + dyn("rule", "var.b", ""), dyn("rule", "var.b", ""),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"second of two dynamic blocks removed", dyn("rule", "var.b", "") + dyn("rule", "var.a", arg("1")), dyn("rule", "var.b", ""),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"a static block in the escape block", escape + dyn("rule", "var.a", arg("1")), escape + dyn("rule", "var.a", arg("2")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"the escape block at the head alone", dyn("rule", "var.a", arg("1")), escape + dyn("rule", "var.a", arg("2")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"a static block added beside a changed dynamic block", dyn("rule", "var.a", arg("1")), static("a") + dyn("rule", "var.a", arg("2")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"a static block changed and a second added", static("a"), static("b") + static("c"), "rule", StateUnverifiable, reasonBlock},
+		{"a static block changed and a second removed", static("a") + static("b"), static("c"), "rule", StateUnverifiable, reasonBlock},
+		{"an inner dynamic block removed and an outer argument changed", dyn("rule", "var.a", arg("1")+inner("var.a")), dyn("rule", "var.a", arg("2")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"a static block that holds a dynamic one added to the content", dyn("rule", "var.a", arg("1")), dyn("rule", "var.a", arg("1")+wrapped("var.a")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"an inner dynamic block changed under a changed label", dyn("rule", "var.a", labelled("x", "var.a")), dyn("rule", "var.a", labelled("y", "var.b")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"an inner dynamic block the same under a changed label", dyn("rule", "var.a", labelled("x", "var.a")), dyn("rule", "var.a", labelled("y", "var.a")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"an inner dynamic block moved between static siblings two levels down", dyn("rule", "var.a", "      or {\n"+wrapped("var.a")+"      and {\n      }\n      }\n"),
+			dyn("rule", "var.a", "      or {\n      and {\n      }\n"+wrapped("var.a")+"      }\n"), "dynamic.rule", StateUnverifiable, reasonBlock},
+		{"an inner dynamic block moved across a static block of its type", dyn("rule", "var.a", inner("var.a")+"      filter {}\n"),
+			dyn("rule", "var.a", "      filter {}\n"+inner("var.a")), "dynamic.rule", StateUnverifiable, reasonBlock},
+		{"a dynamic block moved between two static blocks of the resource", "  rule {\n" + inner("var.a") + "  }\n  rule {}\n", "  rule {}\n  rule {\n" + inner("var.a") + "  }\n",
+			"rule.dynamic.filter", StateUnverifiable, reasonBlock},
+		{"a static block removed inside a static block, beside a dynamic one of its type", "  rule {\n    filter {}\n" + inner("var.a") + "  }\n", "  rule {\n" + inner("var.a") + "  }\n",
+			"rule.filter", StateUnverifiable, reasonBlock},
+		{"a static block removed inside a static block, beside a second static one", "  rule {\n    filter {}\n    filter {}\n  }\n", "  rule {\n    filter {}\n  }\n",
+			"rule.filter", StateUnverifiable, reasonBlock},
+		{"the escape block at the base alone", escape + dyn("rule", "var.a", arg("1")), dyn("rule", "var.a", arg("2")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"an inner dynamic block moved between two static siblings", dyn("rule", "var.a", wrapped("var.a")+"      and {\n      }\n"),
+			dyn("rule", "var.a", "      and {\n      }\n"+wrapped("var.a")), "dynamic.rule", StateUnverifiable, reasonBlock},
+		{"a static block inside a static block added", static("a"), "  rule {\n    id = \"a\"\n    and {}\n  }\n", "rule.and", StateUnverifiable, reasonBlock},
+		{"a static block inside a static block removed", "  rule {\n    id = \"a\"\n    and {}\n  }\n", static("a"), "rule.and", StateUnverifiable, reasonBlock},
+
+		{"two inner dynamic blocks changed", dyn("rule", "var.a", inner("var.a")+inner("var.b")), dyn("rule", "var.a", inner("var.b")+inner("var.a")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"an inner dynamic block and an outer argument changed", dyn("rule", "var.a", arg("1")+inner("var.a")), dyn("rule", "var.a", arg("2")+inner("var.b")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"one inner dynamic block changed", dyn("rule", "var.a", inner("var.a")), dyn("rule", "var.a", inner("var.b")),
+			"dynamic.rule.dynamic.filter", StateUnverifiable, reasonBlock},
+		{"an inner dynamic block changed in a static block of the content", dyn("rule", "var.a", wrapped("var.a")), dyn("rule", "var.a", wrapped("var.b")),
+			"dynamic.rule.and.dynamic.filter", StateUnverifiable, reasonBlock},
+		{"an inner dynamic block moved into a static block", dyn("rule", "var.a", inner("var.a")), dyn("rule", "var.a", wrapped("var.a")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"an added dynamic block that holds one", "", dyn("rule", "var.a", inner("var.a")), "dynamic.rule", StateUnverifiable, reasonBlock},
+		{"a static block that holds an added one", static("a"), "  rule {\n    id = \"a\"\n" + inner("var.a") + "  }\n",
+			"rule.dynamic.filter", StateUnverifiable, reasonBlock},
+		{"an added static block that holds one", "", "  rule {\n" + inner("var.a") + "  }\n", "rule", StateUnverifiable, reasonBlock},
+		{"an outer argument beside an unchanged inner dynamic block", dyn("rule", "var.a", arg("1")+inner("var.a")), dyn("rule", "var.a", arg("2")+inner("var.a")),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+	}
+	vars := "variable \"a\" {\n  type = any\n}\nvariable \"b\" {\n  type = any\n}\n"
+	cov := `{"class":"complete","examples":[{"dir":"examples/a","head":"planned","base":null,"addresses":["module.m.a_b.c"],
+	  "attributes":{"module.m.a_b.c":["rule"]},"module_calls":{"m":"."}}]}`
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			tree := func(body string) map[string]string {
+				return map[string]string{"variables.tf": vars, "main.tf": "resource \"a_b\" \"c\" {\n" + body + "}\n"}
+			}
+			r := runPair(t, tree(c.base), tree(c.head), "")
+			i := slices.IndexFunc(r.Triggers, func(tr Trigger) bool { return str(tr.Attribute) == c.attr && slices.Contains(tr.Levels, LevelL4) })
+			if i < 0 {
+				t.Fatalf("no L4 trigger at %s: %s", c.attr, mustJSON(t, r))
+			}
+			tr := r.Triggers[i]
+			if got := deref(tr.Reason); got != c.reason {
+				t.Errorf("reason %q, want %q", got, c.reason)
+			}
+			s := stateByID(evalWith(t, r, ladder(t, "", cov)), tr.ID)
+			if s.State != c.want || c.reason != "" && !strings.Contains(s.Reason, c.reason) {
+				t.Errorf("state %s (%s), want %s", s.State, s.Reason, c.want)
+			}
+		})
+	}
+}
+
+// TestBlockEvidenceForEachOnly: L1 evaluates a for_each that alone changed,
+// so the block that made the planned element does not matter.
+func TestBlockEvidenceForEachOnly(t *testing.T) {
+	t.Parallel()
+	tree := func(each string) map[string]string {
+		return map[string]string{"main.tf": "variable \"a\" {\n  type = list(string)\n}\nresource \"a_b\" \"c\" {\n  rule {}\n  dynamic \"rule\" {\n    for_each = " +
+			each + "\n    content {}\n  }\n}\n"}
+	}
+	tr := find(t, runPair(t, tree("var.a"), tree("compact(var.a)"), ""), "main.tf", "a_b.c", "dynamic.rule")
+	if !tr.ForEachOnly || !slices.Equal(tr.Levels, []string{LevelL1}) || strings.Contains(deref(tr.Reason), reasonBlock) {
+		t.Errorf("got %s", mustJSON(t, tr))
+	}
+}
+
+// TestOverrideFileRefusesDirectory: an unchanged override file of any kind
+// replaces the blocks the .tf files hold, so no trigger places their change.
+func TestOverrideFileRefusesDirectory(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string]bool{
+		"override.tf": true, "a_override.tf": true, "override.tf.json": true, "a_override.tf.json": true, "override.tofu": true, "a_override.tofu.json": true,
+		"myoverride.tf.json": false, "other.tf.json": false, ".override.tf.json": false, ".a_override.tf": false, "override.json": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body := "{}"
+			if !strings.HasSuffix(name, ".json") {
+				body = ""
+			}
+			tree := func(v string) map[string]string {
+				return map[string]string{name: body, "main.tf": "resource \"a_b\" \"c\" {\n  dynamic \"rule\" {\n    for_each = [1]\n    content {\n      id = " + v + "\n    }\n  }\n}\n"}
+			}
+			r := runPair(t, tree("1"), tree("2"), "")
+			if len(r.Triggers) != 1 || r.Inert || (r.Triggers[0].Address == nil) != refused {
+				t.Errorf("want refused %v: %s", refused, mustJSON(t, r))
+			}
+		})
+	}
+}

@@ -118,11 +118,11 @@ func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit
 		if !ignoredName(name) && (strings.HasSuffix(name, ".tf.json") || strings.HasSuffix(name, ".tofu") || strings.HasSuffix(name, ".tofu.json")) {
 			v.unwalked = true
 		}
-		if ignoredName(name) || !strings.HasSuffix(name, ".tf") {
+		if !ignoredName(name) && overrideName(name) {
+			refuse(e.Path+" is an override file, which merges into other blocks", "")
 			continue
 		}
-		if name == "override.tf" || strings.HasSuffix(name, "_override.tf") {
-			refuse(e.Path+" is an override file, which merges into other blocks", "")
+		if ignoredName(name) || !strings.HasSuffix(name, ".tf") {
 			continue
 		}
 		if e.Kind == facts.KindOversize {
@@ -817,6 +817,10 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 			continue
 		}
 		n := len(d.out)
+		unshown := reasonBlock
+		if len(prefix) == 0 && planShowsBlock(bg, hg, k) {
+			unshown = ""
+		}
 		s := spec{addr: hi.addr, attr: attr, kind: kind, res: ctx}
 		s.file, s.line = hi.file, 0
 		if first.head != nil {
@@ -847,6 +851,9 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 				}
 			}
 			s.b, s.h = forEachOf(first.base, bi.src), forEachOf(first.head, hi.src)
+			if !s.forEachOnly {
+				s.reason = unshown
+			}
 			switch {
 			case s.forEachOnly:
 				s.rng = new(first.head.Body.Attributes["for_each"].SrcRange)
@@ -859,6 +866,9 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 			d.add(s)
 		case relabelled(bl, hl) || k == "lifecycle" && max(len(bl), len(hl)) > 1:
 			s.cat = CatUnclassified
+			if ctx != nil {
+				s.reason = unshown
+			}
 			d.add(s)
 		case k == "lifecycle" && top && (bi.kind == itemResource || bi.kind == itemData):
 			d.flat(bi, hi, bodyOf(first.base), bodyOf(first.head), CatLifecycle, attr)
@@ -886,10 +896,14 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 					e.file, e.line = bi.file, extra.base.TypeRange.Start.Line
 				}
 				e.cat = CatUnclassified
+				e.reason = unshown
 				d.add(e)
 			}
 		default:
 			s.cat = CatUnclassified
+			if ctx != nil {
+				s.reason = unshown
+			}
 			d.add(s)
 		}
 		// Every difference is a trigger, whatever the cases above make of the
@@ -974,19 +988,32 @@ func soleDiff(bsrc, hsrc []byte, bl, hl []*hclsyntax.Block) (blockPair, string, 
 }
 
 // narrow follows a change of two dynamic blocks into their content while
-// the blocks agree in labels and arguments, their content blocks agree in
-// arguments, and the content differs in one dynamic block group alone, at
-// one position. It returns the group keys it passed and the innermost
-// position with its change kind.
+// the blocks agree in labels and arguments and the content differs in one
+// inner dynamic block alone: see innerChange. It returns the group keys it
+// passed and the innermost position with its change kind.
 func narrow(bsrc, hsrc []byte, p blockPair, kind string) ([]string, blockPair, string) {
 	var keys []string
 	for kind == KindModified && slices.Equal(p.base.Labels, p.head.Labels) &&
 		withoutAttr(p.base.Body, "", bsrc, false) == withoutAttr(p.head.Body, "", hsrc, false) {
 		bc, hc := contentOf(p.base), contentOf(p.head)
-		if bc == nil || hc == nil || withoutAttr(bc, "", bsrc, false) != withoutAttr(hc, "", hsrc, false) {
+		if bc == nil || hc == nil {
 			break
 		}
-		bg, hg := groups(bc), groups(hc)
+		in, np, nk, ok := innerChange(bsrc, hsrc, bc, hc)
+		if !ok {
+			break
+		}
+		keys, p, kind = append(keys, in...), np, nk
+	}
+	return keys, p, kind
+}
+
+// innerChange finds the one dynamic block that holds every difference of two
+// bodies: in one block group alone, at one position, reached through static
+// blocks that agree in labels and arguments. It returns the group keys to it.
+func innerChange(bsrc, hsrc []byte, bb, hb *hclsyntax.Body) (keys []string, p blockPair, kind string, ok bool) {
+	for withoutAttr(bb, "", bsrc, false) == withoutAttr(hb, "", hsrc, false) {
+		bg, hg := groups(bb), groups(hb)
 		var changed []string
 		for k := range bg {
 			if _, _, same := firstDiff(bsrc, hsrc, bg[k], hg[k]); !same {
@@ -994,20 +1021,27 @@ func narrow(bsrc, hsrc []byte, p blockPair, kind string) ([]string, blockPair, s
 			}
 		}
 		for k := range hg {
-			if _, _, same := firstDiff(bsrc, hsrc, bg[k], hg[k]); !same && bg[k] == nil {
+			if bg[k] == nil {
 				changed = append(changed, k)
 			}
 		}
-		if len(changed) != 1 || !strings.HasPrefix(changed[0], "dynamic.") {
+		if len(changed) != 1 {
 			break
 		}
-		np, nk, ok := soleDiff(bsrc, hsrc, bg[changed[0]], hg[changed[0]])
-		if !ok {
+		k := changed[0]
+		if p, kind, ok = soleDiff(bsrc, hsrc, bg[k], hg[k]); !ok {
 			break
 		}
-		keys, p, kind = append(keys, changed[0]), np, nk
+		keys = append(keys, k)
+		if strings.HasPrefix(k, "dynamic.") {
+			return keys, p, kind, true
+		}
+		if kind != KindModified || !slices.Equal(p.base.Labels, p.head.Labels) {
+			break
+		}
+		bb, hb = p.base.Body, p.head.Body
 	}
-	return keys, p, kind
+	return nil, blockPair{}, "", false
 }
 
 // contentOf is the body of a dynamic block's content block when that is

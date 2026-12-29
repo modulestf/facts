@@ -257,12 +257,12 @@ func TestInlineLocalsSingledOut(t *testing.T) {
 	}
 }
 
-// A JSON or OpenTofu file may override a local, so the text is not read.
+// A JSON or OpenTofu file may hold a local, so the text is not read.
 func TestInlineLocalsUnwalked(t *testing.T) {
 	t.Parallel()
 	mod := func(v string) map[string]string {
 		return map[string]string{"main.tf": "locals {\n  n = 1\n}\noutput \"o\" {\n  value = " + v + "\n}\n",
-			"override.tf.json": `{"locals":{"n":2}}`}
+			"other.tf.json": `{"locals":{"n":2}}`}
 	}
 	if tr := onlyTrigger(t, runPair(t, mod(`[local.n]`), mod(`[1]`), "")); str(tr.BaseExpr) != "[local.n]" {
 		t.Errorf("base %s", str(tr.BaseExpr))
