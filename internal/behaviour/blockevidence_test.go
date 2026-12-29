@@ -149,7 +149,7 @@ func TestOverrideFileRefusesDirectory(t *testing.T) {
 	t.Parallel()
 	for name, refused := range map[string]bool{
 		"override.tf": true, "a_override.tf": true, "override.tf.json": true, "a_override.tf.json": true, "override.tofu": true, "a_override.tofu.json": true,
-		"myoverride.tf.json": false, "other.tf.json": false, ".override.tf.json": false, "override.json": false,
+		"myoverride.tf.json": false, "other.tf.json": false, ".override.tf.json": false, ".a_override.tf": false, "override.json": false,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
