@@ -1,3 +1,12 @@
+## [0.23.5](https://github.com/modulestf/facts/compare/v0.23.4...v0.23.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* **behaviour:** Verify by the sweep only what it cannot miss ([#176](https://github.com/modulestf/facts/issues/176)) ([4011110](https://github.com/modulestf/facts/commit/4011110acac65809d07da294867135909bee6e53))
+
+
+
 ## [0.23.4](https://github.com/modulestf/facts/compare/v0.23.3...v0.23.4) (2026-12-29)
 
 
