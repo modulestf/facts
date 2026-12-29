@@ -960,6 +960,9 @@ func TestNestedDynamicNarrowed(t *testing.T) {
 	}
 	mtls := "          dynamic \"origin_mtls_config\" {\n            for_each = custom_origin_config.value.mtls != null ? [custom_origin_config.value.mtls] : []\n" +
 		"            content {\n              client_certificate_arn = origin_mtls_config.value.arn\n            }\n          }\n"
+	static := func(each string) string {
+		return "          forward {\n            dynamic \"stickiness\" {\n              for_each = " + each + "\n              content {}\n            }\n          }\n"
+	}
 	vars := "variable \"origin\" {\n  type = any\n}\n"
 	cases := []struct {
 		name, base, head string
@@ -973,6 +976,14 @@ func TestNestedDynamicNarrowed(t *testing.T) {
 		{"inner for_each alone", block(mtls), strings.Replace(block(mtls), "custom_origin_config.value.mtls != null", "custom_origin_config.value.mtls_config != null", 1),
 			10, "dynamic.origin.dynamic.custom_origin_config.dynamic.origin_mtls_config", KindModified},
 		{"inner content argument", block(""), strings.Replace(block(""), "value.http_port", "value.port", 1), 6, "dynamic.origin.dynamic.custom_origin_config", KindModified},
+		{"inside a static block of the content", block(static("var.stickiness")), block(static("var.sticky")), 11,
+			"dynamic.origin.dynamic.custom_origin_config.forward.dynamic.stickiness", KindModified},
+		{"added inside a static block of the content", block("          forward {\n          }\n"), block(static("var.sticky")), 11,
+			"dynamic.origin.dynamic.custom_origin_config.forward.dynamic.stickiness", KindAdded},
+		{"a static block argument alone", block("          forward {\n            a = 1\n          }\n"), block("          forward {\n            a = 2\n          }\n"), 6,
+			"dynamic.origin.dynamic.custom_origin_config", KindModified},
+		{"a static block argument too", block(static("var.stickiness")), strings.Replace(block(static("var.sticky")), "forward {\n", "forward {\n            a = 1\n", 1), 6,
+			"dynamic.origin.dynamic.custom_origin_config", KindModified},
 		{"outer content argument too", block(""), strings.Replace(block(mtls), "origin.value.domain_name", "origin.value.domain", 1), 2, "dynamic.origin", KindModified},
 		{"outer for_each too", block(""), strings.Replace(block(mtls), "var.origin", "var.origins", 1), 2, "dynamic.origin", KindModified},
 	}
