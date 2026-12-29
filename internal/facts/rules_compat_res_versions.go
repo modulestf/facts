@@ -92,7 +92,7 @@ func constraintText(cs []constraint) string {
 func exprConstraint(file string, a *Attribute) constraint {
 	c := constraint{text: a.Value.Text, file: file, line: a.Range.Start.Line, oneLine: a.Range.Start.Line == a.Range.End.Line}
 	if e, ok := parseExprAt(a.Value); ok {
-		if v, ok := literalValue(e); ok && v.Type() == cty.String {
+		if v, ok := Constant(e); ok && v.Type() == cty.String {
 			c.text, c.literal = v.AsString(), true
 		}
 	}

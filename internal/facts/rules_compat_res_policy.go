@@ -40,7 +40,7 @@ func widensIn(name, blockType string, b, h Body) bool {
 		if !ok {
 			return false
 		}
-		v, ok := literalValue(e)
+		v, ok := Constant(e)
 		return ok && !v.IsNull() && v.Type() == cty.String && !strings.Contains(v.AsString(), "Not")
 	}
 	return false
@@ -327,7 +327,7 @@ func stringSet(x Expr) (map[string]bool, bool) {
 	if !ok {
 		return nil, false
 	}
-	v, ok := literalValue(e)
+	v, ok := Constant(e)
 	if !ok || v.IsNull() {
 		return nil, false
 	}

@@ -64,7 +64,7 @@ func collectKeys(mode string, e hclsyntax.Expression, set map[string]bool) bool 
 		}
 		return false
 	}
-	v, ok := literalValue(e)
+	v, ok := Constant(e)
 	if !ok || v.IsNull() {
 		return false
 	}

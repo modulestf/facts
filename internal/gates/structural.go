@@ -104,8 +104,8 @@ func constSource(b *hclsyntax.Body) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	v, diags := a.Expr.Value(nil)
-	if diags.HasErrors() || v.IsNull() || !v.IsKnown() || !v.Type().Equals(cty.String) {
+	v, ok := facts.Constant(a.Expr)
+	if !ok || v.IsNull() || !v.Type().Equals(cty.String) {
 		return "", false
 	}
 	return v.AsString(), true

@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/modulestf/facts/internal/facts"
 	"github.com/modulestf/facts/internal/hclnorm"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
@@ -178,8 +178,8 @@ func optionalVar(b *hclsyntax.Block, src []byte) bool {
 				return false
 			}
 		case "type":
-			t, _, diags := typeexpr.TypeConstraintWithDefaults(a.Expr)
-			if diags.HasErrors() {
+			t, ok := facts.TypeConstraint(a.Expr)
+			if !ok {
 				return false
 			}
 			ty = t
@@ -217,8 +217,7 @@ func invariantDefault(e hclsyntax.Expression, src []byte) (cty.Value, bool) {
 		return cty.EmptyObjectVal, len(x.Items) == 0
 	case *hclsyntax.TemplateExpr:
 		if _, ok := bareLiteral(x, src); ok {
-			val, diags := x.Value(nil)
-			return val, !diags.HasErrors() && val.IsKnown()
+			return facts.Constant(x)
 		}
 	}
 	return cty.NilVal, false
