@@ -27,6 +27,10 @@ func TestBlockEvidence(t *testing.T) {
 		want             string // the state with rule planned
 		reason           string
 	}{
+		{"a changed label on the one static block", "  rule \"a\" {}\n", "  rule \"b\" {}\n", "rule", StateCovered, ""},
+		{"a changed label on one of two static blocks", "  rule \"a\" {}\n  rule \"x\" {}\n", "  rule \"b\" {}\n  rule \"x\" {}\n", "rule", StateUnverifiable, reasonBlock},
+		{"a changed label on a static block inside a block", "  rule {\n    in \"a\" {}\n  }\n", "  rule {\n    in \"b\" {}\n  }\n", "rule.in", StateUnverifiable, reasonBlock},
+		{"an empty lifecycle block added", "", "  lifecycle {}\n", "lifecycle", StateUnverifiable, ""},
 		{"one dynamic block", dyn("rule", "var.a", arg("1")), dyn("rule", "var.a", arg("2")), "dynamic.rule", StateCovered, ""},
 		{"a dynamic block of another type beside it", dyn("rule", "var.a", arg("1")) + dyn("other", "var.a", ""),
 			dyn("rule", "var.a", arg("2")) + dyn("other", "var.a", ""), "dynamic.rule", StateCovered, ""},

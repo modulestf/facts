@@ -866,6 +866,9 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 			d.add(s)
 		case relabelled(bl, hl) || k == "lifecycle" && max(len(bl), len(hl)) > 1:
 			s.cat = CatUnclassified
+			if ctx != nil {
+				s.reason = unshown
+			}
 			d.add(s)
 		case k == "lifecycle" && top && (bi.kind == itemResource || bi.kind == itemData):
 			d.flat(bi, hi, bodyOf(first.base), bodyOf(first.head), CatLifecycle, attr)
