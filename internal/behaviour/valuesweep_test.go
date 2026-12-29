@@ -1,6 +1,8 @@
 package behaviour
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -33,7 +35,7 @@ variable "policy" {
 func policyBlock(lines string) string {
 	return `resource "aws_iam_policy" "service" {
   for_each = toset(["a"])
-  name     = each.key
+  name     = "${aws_iam_role.r[each.key].name}-${each.key}"
   policy   = var.policy
 ` + lines + "}\n"
 }
@@ -56,14 +58,16 @@ func TestValueSweepSelection(t *testing.T) {
 	}{
 		"merge over an instance reference": {base: policyBlock(""), head: policyBlock(addTags), want: true},
 		"the variable alone":               {base: policyBlock(""), head: policyBlock("  tags = var.tags\n"), want: true},
-		"a constant tag":                   {base: policyBlock(""), head: policyBlock("  tags = { a = \"b\" }\n"), want: true},
+		"a merge of a literal map":         {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"b\" })\n"), want: true},
+		"a merge of the variable first":    {base: policyBlock(""), head: policyBlock("  tags = merge(var.tags, { \"a\" = \"${each.key}\" })\n"), want: true},
+		"a constant map alone":             {base: policyBlock(""), head: policyBlock("  tags = { a = \"b\" }\n")},
 		"another attribute read":           {base: policyBlock("") + arn, head: policyBlock(addTags) + arn, want: true},
 		"prevent_destroy": {base: policyBlock("  lifecycle {\n    prevent_destroy = true\n  }\n"),
 			head: policyBlock(addTags + "  lifecycle {\n    prevent_destroy = true\n  }\n"), want: true},
 		"two policies tagged": {base: policyBlock("") + strings.Replace(policyBlock(""), "service", "other", 1),
 			head: policyBlock(addTags) + strings.Replace(policyBlock(addTags), "service", "other", 1), want: true},
-		"an added optional variable": {base: policyBlock(""), head: policyBlock("  tags = var.extra\n"),
-			files: map[string]string{"extra.tf": "variable \"extra\" {\n  type    = map(string)\n  default = {}\n}\n"}, want: true},
+		"a variable the change adds": {base: policyBlock(""), head: policyBlock("  tags = var.extra\n"),
+			files: map[string]string{"extra.tf": "variable \"extra\" {\n  type    = map(string)\n  default = {}\n}\n"}},
 
 		"aws_ssm_activation.tags": {base: "resource \"aws_ssm_activation\" \"t\" {\n  iam_role = \"r\"\n}\n",
 			head: "resource \"aws_ssm_activation\" \"t\" {\n  iam_role = \"r\"\n  tags = var.tags\n}\n", addr: "aws_ssm_activation.t"},
@@ -90,12 +94,10 @@ func TestValueSweepSelection(t *testing.T) {
 			head: policyBlock(addTags) + "output \"o\" {\n  value = values(aws_iam_policy.service)[*].tags\n}\n"},
 		"a data source that depends on it": {base: policyBlock("") + "data \"aws_region\" \"r\" {\n  depends_on = [aws_iam_policy.service]\n}\n",
 			head: policyBlock(addTags) + "data \"aws_region\" \"r\" {\n  depends_on = [aws_iam_policy.service]\n}\n"},
-		"a read outside any block": {base: policyBlock(""), head: policyBlock(addTags),
-			files: map[string]string{"base:x.tf": "x = aws_iam_policy.service.arn\n", "x.tf": "x = aws_iam_policy.service.arn\n"}},
 		"for_each changed with it": {base: policyBlock(""), head: strings.Replace(policyBlock(addTags), `["a"]`, `["a", "b"]`, 1)},
 		"count added with it": {base: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n}\n",
 			head: "resource \"aws_iam_policy\" \"service\" {\n  count  = 1\n  policy = var.policy\n  tags   = var.tags\n}\n"},
-		"another attribute changed with it": {base: policyBlock(""), head: strings.Replace(policyBlock(addTags), "= each.key", "= \"x-${each.key}\"", 1)},
+		"another attribute changed with it": {base: policyBlock(""), head: strings.Replace(policyBlock(addTags), "= \"${aws", "= \"x-${aws", 1)},
 		"another attribute added with it":   {base: policyBlock(""), head: policyBlock(addTags + "  path = \"/x/\"\n")},
 		"a local behind another attribute changed": {base: policyBlock("  path = local.p\n") + "locals {\n  p = \"/a/\"\n}\n",
 			head: policyBlock("  path = local.p\n"+addTags) + "locals {\n  p = \"/b/\"\n}\n"},
@@ -103,12 +105,36 @@ func TestValueSweepSelection(t *testing.T) {
 			head: policyBlock(addTags) + "variable \"z\" {\n  default = \"b\"\n}\n"},
 		"a caller changed": {base: policyBlock(""), head: policyBlock(addTags),
 			files: map[string]string{"base:modules/x/main.tf": "module \"r\" {\n  source = \"../..\"\n  policy = \"a\"\n}\n", "modules/x/main.tf": "module \"r\" {\n  source = \"../..\"\n  policy = \"b\"\n}\n"}},
-		"an empty constant":     {base: policyBlock(""), head: policyBlock("  tags = {}\n")},
-		"a null constant":       {base: policyBlock(""), head: policyBlock("  tags = null\n")},
-		"a null element alone":  {base: policyBlock(""), head: policyBlock("  tags = { a = null }\n")},
-		"a function of nothing": {base: policyBlock(""), head: policyBlock("  tags = merge({}, {})\n")},
+		"a for over the variable":           {base: policyBlock(""), head: policyBlock("  tags = merge({ Name = \"foo\" }, { for k, v in var.tags : k => v })\n")},
+		"an undeclared variable":            {base: policyBlock(""), head: policyBlock("  tags = var.missing\n")},
+		"an undeclared variable in a merge": {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"b\" }, var.missing)\n")},
+		"a string variable":                 {base: policyBlock(""), head: policyBlock("  tags = var.policy\n")},
+		"a string variable in a merge":      {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"b\" }, var.policy)\n")},
+		"an index of the variable":          {base: policyBlock(""), head: policyBlock("  tags = var.tags[\"a\"]\n")},
+		"an expanded merge":                 {base: policyBlock(""), head: policyBlock("  tags = merge([var.tags]...)\n")},
+		"a conditional over the variable":   {base: policyBlock(""), head: policyBlock("  tags = merge({ a = var.policy != \"\" ? \"x\" : \"y\" }, var.tags)\n")},
+		"a variable as a value":             {base: policyBlock(""), head: policyBlock("  tags = merge({ a = var.policy }, var.tags)\n")},
+		"a list as a value":                 {base: policyBlock(""), head: policyBlock("  tags = merge({ a = [\"b\"] }, var.tags)\n")},
+		"a null as a value":                 {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"${null}\" }, var.tags)\n")},
+		"a computed key":                    {base: policyBlock(""), head: policyBlock("  tags = merge({ (var.policy) = \"b\" }, var.tags)\n")},
+		"a name no base argument reads":     {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"${aws_iam_role.other[each.key].name}\" }, var.tags)\n")},
+		"another attribute of the role":     {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"${aws_iam_role.r[each.key].arn}\" }, var.tags)\n")},
+		"each.value in a name":              {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"${each.value}\" }, var.tags)\n")},
+		"another function":                  {base: policyBlock(""), head: policyBlock("  tags = tomap(var.tags)\n")},
+		"a local":                           {base: policyBlock(""), head: policyBlock("  tags = local.tags\n")},
+		"an empty constant":                 {base: policyBlock(""), head: policyBlock("  tags = {}\n")},
+		"a null constant":                   {base: policyBlock(""), head: policyBlock("  tags = null\n")},
+		"a null element alone":              {base: policyBlock(""), head: policyBlock("  tags = { a = null }\n")},
+		"a function of nothing":             {base: policyBlock(""), head: policyBlock("  tags = merge({}, {})\n")},
 		"a file not walked": {base: policyBlock(""), head: policyBlock(addTags),
 			files: map[string]string{"base:x.tf.json": "{}", "x.tf.json": "{}"}},
+		"each.key without a for_each": {base: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n}\n",
+			head: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n  tags = merge({ a = \"${each.key}\" }, var.tags)\n}\n"},
+		"an ephemeral variable": {base: policyBlock("") + "variable \"e\" {\n  type = map(string)\n  ephemeral = true\n}\n",
+			head: policyBlock("  tags = var.e\n") + "variable \"e\" {\n  type = map(string)\n  ephemeral = true\n}\n"},
+		"a list variable": {base: policyBlock("") + "variable \"e\" {\n  type = map(list(string))\n}\n",
+			head: policyBlock("  tags = var.e\n") + "variable \"e\" {\n  type = map(list(string))\n}\n"},
+		"an untyped variable":     {base: policyBlock("") + "variable \"e\" {}\n", head: policyBlock("  tags = var.e\n") + "variable \"e\" {}\n"},
 		"tags changed, not added": {base: policyBlock("  tags = {}\n"), head: policyBlock(addTags)},
 		"tags removed":            {base: policyBlock(addTags), head: policyBlock("")},
 	}
@@ -133,14 +159,22 @@ func TestValueSweepSelection(t *testing.T) {
 			}
 			r := runPair(t, base, head, sch)
 			got := atAttr(r, addr, attr)
+			if !tt.want {
+				for _, tr := range r.Triggers {
+					if tr.ValueSweep != nil {
+						t.Errorf("%s at %s has a value sweep", tr.ID, str(tr.Address))
+					}
+				}
+				if len(got) == 0 {
+					t.Errorf("no trigger at %s.%s of %v", addr, attr, categories(r))
+				}
+				return
+			}
 			if len(got) != 1 {
 				t.Fatalf("want one trigger at %s.%s, got %d of %v", addr, attr, len(got), categories(r))
 			}
 			if has := got[0].ValueSweep != nil; has != tt.want || slices.Contains(got[0].Levels, LevelL3) != tt.want {
 				t.Fatalf("value sweep %v with levels %v, want %v", has, got[0].Levels, tt.want)
-			}
-			if !tt.want {
-				return
 			}
 			if !slices.Equal(got[0].Levels, []string{LevelL3, LevelL4}) || got[0].ValueSweep.Type != "map(string)" {
 				t.Errorf("levels %v, type %s", got[0].Levels, got[0].ValueSweep.Type)
@@ -165,35 +199,35 @@ func TestValueSweepSelection(t *testing.T) {
 	})
 }
 
-// sweepObs is one observation of a value sweep.
-func sweepObs(id, action string, in map[string]CaseInput) Observation {
-	yes, no := true, false
-	raws := map[string]json.RawMessage{}
-	for k, v := range in {
-		raws[k], _ = json.Marshal(v)
-	}
-	o := Observation{Case: id, Known: &yes, Inputs: raws, Action: &action, UnchangedVsPrior: &no, Value: json.RawMessage(`{"k":"a"}`)}
-	if action == "no-op" {
-		o.UnchangedVsPrior, o.Value = &yes, json.RawMessage("null")
-	}
-	return o
-}
-
-// sweepLadder is a record in which each case plans the action the pinned
-// provider plans for aws_iam_policy.tags.
+// sweepLadder is the record of the plans the pinned provider makes for
+// aws_iam_policy.tags.
 func sweepLadder(vs *ValueSweep) *Ladder {
+	yes, no, noop, update := true, false, "no-op", "update"
 	var base, head []Observation
 	for _, c := range vs.Cases {
-		action := "update"
-		if slices.Contains([]string{"empty", "null-element"}, c.ID) {
-			action = "no-op"
+		raws := map[string]json.RawMessage{}
+		for k, v := range c.Inputs {
+			raws[k], _ = json.Marshal(v)
 		}
-		base = append(base, sweepObs(c.ID, "no-op", c.Inputs))
-		head = append(head, sweepObs(c.ID, action, c.Inputs))
+		in := c.Inputs["value"]
+		unset := Observation{Case: c.ID, Known: &yes, Inputs: raws, Action: &noop, UnchangedVsPrior: &yes, Value: json.RawMessage("null")}
+		o := unset
+		switch {
+		case in.Unknown || in.UnknownElements != nil:
+			unset.UnknownInputs = []string{"value"}
+			o = Observation{Case: c.ID, Known: &no, WhollyUnknown: &yes, UnknownInputs: []string{"value"}, Inputs: raws, Action: &update, UnknownMask: json.RawMessage("true")}
+		case c.ID != "empty" && c.ID != "null-element":
+			o = Observation{Case: c.ID, Known: &yes, Inputs: raws, Action: &update, UnchangedVsPrior: &no, Value: in.Value}
+		}
+		base, head = append(base, unset), append(head, o)
 	}
-	valid, sha := "valid", strings.Repeat("a", 64)
-	return &Ladder{SchemaVersion: 1, Runs: []LadderRun{{TriggerID: "T-001", Level: LevelL3, State: "ran", Control: &valid,
-		FixtureSHA256: &sha, Observations: &Observations{Base: base, Head: head}}},
+	valid, tree := "valid", strings.Repeat("a", 64)
+	sum := sha256.Sum256([]byte("base:" + tree + "\nhead:" + tree + "\n"))
+	sha := hex.EncodeToString(sum[:])
+	fx := json.RawMessage(`{"library":"aws_iam_policy/aws-6.70.0","base_tree_sha256":"` + tree + `","head_tree_sha256":"` + tree + `"}`)
+	return &Ladder{SchemaVersion: 1, Pins: []Pin{{Source: awsSource, Version: "6.70.0", SHA256: tree}},
+		Runs: []LadderRun{{TriggerID: "T-001", Level: LevelL3, State: "ran", Control: &valid,
+			FixtureSHA256: &sha, Observations: &Observations{Base: base, Head: head, Fixture: fx}}},
 		Coverage: Coverage{Class: "complete", Examples: []CoverageExample{{Dir: "examples/x", Head: "planned",
 			Addresses: []string{"module.m.aws_iam_policy.service"}, Attributes: map[string][]string{"module.m.aws_iam_policy.service": {"tags"}},
 			ModuleCalls: map[string]string{"m": "."}}}}}
@@ -220,6 +254,14 @@ func TestValueSweepEval(t *testing.T) {
 		}
 	}
 	act := func(a string) func(*Observation) { return func(o *Observation) { o.Action = &a } }
+	atL4 := func(a string) func(*Ladder) {
+		return func(l *Ladder) {
+			o := l.Runs[0].Observations.Head[0]
+			o.Action = &a
+			l.Runs = append(l.Runs, LadderRun{TriggerID: "T-001", Level: LevelL4, State: "ran", Control: l.Runs[0].Control,
+				Observations: &Observations{Base: []Observation{}, Head: []Observation{o}}})
+		}
+	}
 	tests := map[string]struct {
 		claims         []Claim
 		edit           func(*Ladder)
@@ -229,6 +271,7 @@ func TestValueSweepEval(t *testing.T) {
 		"no claim":                    {trigger: StateCovered},
 		"no-op at the base":           {claims: []Claim{action("base", "no-op")}, trigger: StateCovered, claim: StateVerified},
 		"replace is refuted":          {claims: []Claim{action("head", "replace")}, trigger: StateRefuted, claim: StateRefuted},
+		"no-op with a replacement":    {claims: []Claim{action("head", "no-op")}, edit: set("typical", "head", act("replace")), trigger: StateRefuted, claim: StateRefuted},
 		"no-op depends on the value":  {claims: []Claim{action("head", "no-op")}, trigger: StateUnverifiable, claim: StateUnverifiable},
 		"a value claim is undecided":  {claims: []Claim{{ClaimID: "C-1", PredicateType: PredPlanUnknown, Node: "T-001", Revision: "head"}}, trigger: StateUnverifiable, claim: StateUnverifiable},
 		"an observed replace refutes": {claims: []Claim{action("head", "update")}, edit: set("typical", "head", act("replace")), trigger: StateRefuted, claim: StateRefuted},
@@ -243,7 +286,47 @@ func TestValueSweepEval(t *testing.T) {
 			o := l.Runs[0].Observations
 			o.Head = slices.DeleteFunc(o.Head, func(o Observation) bool { return o.Case == "unknown" })
 		}, trigger: StateUnverifiable, claim: StateUnverifiable},
-		"no value updates": {edit: func(l *Ladder) { l.Runs[0].Observations.Head = l.Runs[0].Observations.Base }, trigger: StateUnverifiable},
+		"another provider version":     {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) { l.Pins[0].Version = "6.71.0" }, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"no pin":                       {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) { l.Pins = nil }, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a second pin of the provider": {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) { l.Pins = append(l.Pins, l.Pins[0]) }, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"another provider alone":       {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) { l.Pins[0].Source = "registry.terraform.io/acme/aws" }, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"another fixture": {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) {
+			o := l.Runs[0].Observations
+			o.Fixture = json.RawMessage(strings.Replace(string(o.Fixture), "aws_iam_policy", "aws_db_instance", 1))
+		}, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"no fixture record":                     {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) { l.Runs[0].Observations.Fixture = nil }, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a hash of other trees":                 {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) { h := strings.Repeat("b", 64); l.Runs[0].FixtureSHA256 = &h }, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"two runs":                              {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) { l.Runs = append(l.Runs, l.Runs[0]) }, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a second run that is unverifiable":     {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) { r := l.Runs[0]; r.State = "unverifiable"; l.Runs = append(l.Runs, r) }, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a sensitive update":                    {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { o.Sensitive = true }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a redacted update":                     {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { o.Redacted = true }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an update with an unknown value":       {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { n := false; o.Known = &n }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an update that equals the prior":       {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { y := true; o.UnchangedVsPrior = &y }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an update to another value":            {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { o.Value = json.RawMessage(`{"k":"b"}`) }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an update with no value":               {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { o.Value = nil }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an unknown case that is known":         {claims: []Claim{action("head", "update")}, edit: set("unknown", "head", func(o *Observation) { y := true; o.Known = &y }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an unknown case with no unknown input": {claims: []Claim{action("head", "update")}, edit: set("unknown", "head", func(o *Observation) { o.UnknownInputs = nil }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an unknown case that plans nothing":    {claims: []Claim{action("head", "update")}, edit: set("unknown", "head", act("no-op")), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an empty map that updates":             {claims: []Claim{action("head", "update")}, edit: set("empty", "head", act("update")), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a sensitive base":                      {claims: []Claim{action("head", "update")}, edit: set("typical", "base", func(o *Observation) { o.Sensitive = true }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"cases out of order":                    {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) { h := l.Runs[0].Observations.Head; h[0], h[1] = h[1], h[0] }, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an extra case": {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) {
+			o := l.Runs[0].Observations
+			e := o.Head[0]
+			e.Case = "more"
+			o.Head = append(o.Head, e)
+		}, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an extra case at the base": {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) {
+			o := l.Runs[0].Observations
+			e := o.Base[0]
+			e.Case = "more"
+			o.Base = append(o.Base, e)
+		}, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"other inputs":                      {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { o.Inputs = nil }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a replacement at L4":               {claims: []Claim{action("head", "update")}, edit: atL4("replace"), trigger: StateRefuted, claim: StateRefuted},
+		"a replacement at L4 with no claim": {edit: atL4("replace"), trigger: StateUnverifiable},
+		"an update at L4 too":               {claims: []Claim{action("head", "update")}, edit: atL4("update"), trigger: StateCovered, claim: StateVerified},
+		"no value updates":                  {edit: func(l *Ladder) { l.Runs[0].Observations.Head = l.Runs[0].Observations.Base }, trigger: StateUnverifiable},
 		// Skills with no fixture for the target record an unverifiable run.
 		"skills without the fixture": {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) {
 			l.Runs[0].State, l.Runs[0].Control, l.Runs[0].FixtureSHA256 = "unverifiable", nil, nil
@@ -279,10 +362,19 @@ func TestValueSweepReport(t *testing.T) {
 	r := runPair(t, map[string]string{"main.tf": sweepVars + policyBlock("")}, map[string]string{"main.tf": sweepVars + policyBlock(addTags)},
 		writeJSON(t, "schema.json", sweepSchema))
 	for name, edit := range map[string]func(*Trigger){
-		"":         func(*Trigger) {},
-		"no L3":    func(tr *Trigger) { tr.Levels = []string{LevelL4} },
-		"no null":  func(tr *Trigger) { tr.BaseAbsent = false },
-		"any type": func(tr *Trigger) { tr.ValueSweep = &ValueSweep{Type: "any", Cases: tr.ValueSweep.Cases} },
+		"":            func(*Trigger) {},
+		"no L3":       func(tr *Trigger) { tr.Levels = []string{LevelL4} },
+		"no null":     func(tr *Trigger) { tr.BaseAbsent = false },
+		"any type":    func(tr *Trigger) { tr.ValueSweep = &ValueSweep{Type: "any", Cases: tr.ValueSweep.Cases} },
+		"other cases": func(tr *Trigger) { tr.ValueSweep = &ValueSweep{Type: "map(string)", Cases: tr.ValueSweep.Cases[:1]} },
+		"case order": func(tr *Trigger) {
+			cs := slices.Clone(tr.ValueSweep.Cases)
+			slices.Reverse(cs)
+			tr.ValueSweep = &ValueSweep{Type: "map(string)", Cases: cs}
+		},
+		"other type":   func(tr *Trigger) { a := "aws_ssm_activation.t"; tr.Address = &a },
+		"other target": func(tr *Trigger) { a := "path"; tr.Attribute = &a },
+		"extra level":  func(tr *Trigger) { tr.Levels = []string{LevelL1, LevelL3, LevelL4} },
 		"input name": func(tr *Trigger) {
 			tr.ValueSweep = &ValueSweep{Type: "map(string)", Cases: []Case{{ID: "x", Inputs: map[string]CaseInput{"y": {Null: true}}}}}
 		},
@@ -306,5 +398,50 @@ func TestValueSweepCurated(t *testing.T) {
 		if typ, ok := ValueSweepType(target[0], target[1]); typ != want || ok != (want != "") {
 			t.Errorf("%v: %q %v", target, typ, ok)
 		}
+	}
+}
+
+// TestClaimLevels: a run at a level the trigger does not select supports no
+// claim of it; it may still contradict one.
+func TestClaimLevels(t *testing.T) {
+	for a, want := range map[string]string{"update": StateUnverifiable, "replace": StateRefuted} {
+		l := sweepLadder(newValueSweep("map(string)"))
+		tr := Trigger{ID: "T-001", File: "main.tf", Category: CatUnclassified, Levels: []string{LevelL4}}
+		c := Claim{ClaimID: "C-1", PredicateType: PredPlanAction, Node: "T-001", Revision: "head", Action: a}
+		l.Runs[0].Observations.Head = l.Runs[0].Observations.Head[:1]
+		if r := Evaluate(&Report{SchemaVersion: 1, Triggers: []Trigger{tr}}, l, []Claim{c}, nil); r.Claims[0].State != want {
+			t.Errorf("%s: %+v", a, r.Claims[0])
+		}
+	}
+}
+
+// TestValueSweepSealedExample: a change in an example nothing else calls does
+// not reach the module, so its sweep stays; it can reach the blocks of the
+// example itself, so none there is swept.
+func TestValueSweepSealedExample(t *testing.T) {
+	sch := writeJSON(t, "schema.json", sweepSchema)
+	ex := "examples/zebra/main.tf"
+	local := func(p string) string { return "locals {\n  p = \"" + p + "\"\n}\n" }
+	run := func(baseRoot, headRoot, baseEx, headEx string) []string {
+		t.Helper()
+		r := runPair(t, map[string]string{"main.tf": sweepVars + baseRoot, ex: sweepVars + baseEx},
+			map[string]string{"main.tf": sweepVars + headRoot, ex: sweepVars + headEx}, sch)
+		var files []string
+		for _, tr := range r.Triggers {
+			if tr.ValueSweep != nil {
+				files = append(files, tr.File)
+			}
+		}
+		return files
+	}
+	path := "  path = local.p\n"
+	if got := run(policyBlock(""), policyBlock(addTags), local("/a/"), local("/b/")); !slices.Equal(got, []string{"main.tf"}) {
+		t.Errorf("a change in the example beside the module's: sweeps in %v", got)
+	}
+	if got := run("", "", policyBlock(path)+local("/a/"), policyBlock(path+addTags)+local("/a/")); !slices.Equal(got, []string{ex}) {
+		t.Errorf("the argument alone in the example: sweeps in %v", got)
+	}
+	if got := run("", "", policyBlock(path)+local("/a/"), policyBlock(path+addTags)+local("/b/")); got != nil {
+		t.Errorf("a local behind path changed in the example: sweeps in %v", got)
 	}
 }

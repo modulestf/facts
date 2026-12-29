@@ -309,15 +309,14 @@ func Evaluate(b *Report, l *Ladder, claims []Claim, discarded []Discarded) *Eval
 	byTrigger := map[string][]ClaimState{}
 	claimsOf := map[string][]Claim{}
 	verified := map[string]bool{}
-	swept := map[string]Trigger{}
+	triggers := map[string]Trigger{}
 	for _, t := range b.Triggers {
-		if t.ValueSweep != nil {
-			swept[t.ID] = t
-		}
+		triggers[t.ID] = t
 	}
 	for _, c := range claims {
-		state, why := evalClaim(c, l)
-		if t, ok := swept[c.Node]; ok {
+		t := triggers[c.Node]
+		state, why := evalClaim(c, t.Levels, l)
+		if t.ValueSweep != nil {
 			state, why = evalSweptClaim(c, t, l)
 		}
 		cs := ClaimState{ClaimID: c.ClaimID, State: state, Reason: why, TriggerID: c.Node, Revision: c.Revision}
@@ -634,8 +633,10 @@ const (
 	vUnknown // about the claim, but its value cannot decide it
 )
 
-// evalClaim decides one claim from the valid runs at its levels.
-func evalClaim(c Claim, l *Ladder) (string, string) {
+// evalClaim decides one claim from the valid runs at its predicate's levels.
+// A run at a level its trigger does not select may refute it, never support
+// it.
+func evalClaim(c Claim, selected []string, l *Ladder) (string, string) {
 	levels := predicateLevels[c.PredicateType]
 	if slices.Contains(neverFromL2, c.PredicateType) {
 		levels = slices.DeleteFunc(slices.Clone(levels), func(lv string) bool { return lv == LevelL2 })
@@ -658,7 +659,9 @@ func evalClaim(c Claim, l *Ladder) (string, string) {
 			case vContradict:
 				return StateRefuted, fmt.Sprintf("%s %s case %q contradicts it", r.Level, c.Revision, o.Case)
 			case vSupport:
-				support++
+				if slices.Contains(selected, r.Level) {
+					support++
+				}
 			case vUnknown:
 				unknown++
 			}

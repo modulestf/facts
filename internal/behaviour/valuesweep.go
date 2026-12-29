@@ -1,38 +1,57 @@
 package behaviour
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/modulestf/facts/internal/facts"
-	"github.com/zclconf/go-cty/cty"
+	"github.com/modulestf/facts/internal/hclnorm"
 )
 
 // awsSource is the one provider the curated value sweeps were measured with.
 const awsSource = "registry.terraform.io/hashicorp/aws"
 
-// curatedSweeps are the arguments, with their type, that a value sweep may
-// add to a prior state without them, by resource type. Whether an argument
-// updates or replaces its resource is not in the provider schema, so each is
-// measured with the pinned provider before it is listed. A type here must be
-// a curated fixture type too, which a test in internal/fixture holds.
-var curatedSweeps = map[string]map[string]string{
-	"aws_iam_policy": {"tags": "map(string)"},
+// sweepTarget is one argument a value sweep may add: its type, and the
+// provider version its fixture was measured with.
+type sweepTarget struct {
+	typ, version string
+}
+
+// curatedSweeps are the arguments a value sweep may add to a prior state
+// without them, by resource type. Whether an argument updates or replaces its
+// resource is not in the provider schema, so each is measured with the pinned
+// provider before it is listed. A type here must be a curated fixture type
+// too, which a test in internal/fixture holds.
+//
+// Before a type is added, read its provider code as well: a required tag
+// policy (validateRequiredTags) fails the plan of a type in the provider's
+// tag policy lookup, which holds aws_iam_role but not aws_iam_policy.
+var curatedSweeps = map[string]map[string]sweepTarget{
+	"aws_iam_policy": {"tags": {typ: "map(string)", version: "6.70.0"}},
 }
 
 // ValueSweepType returns the type of an argument curated for a value sweep of
 // the resource type, and false for any other.
 func ValueSweepType(resource, attr string) (string, bool) {
-	typ, ok := curatedSweeps[resource][attr]
-	return typ, ok
+	t, ok := curatedSweeps[resource][attr]
+	return t.typ, ok
 }
+
+// ValueSweepTypes lists the resource types with a curated value sweep.
+func ValueSweepTypes() []string { return slices.Sorted(maps.Keys(curatedSweeps)) }
 
 // ValueSweep asks L3 for the plan of every value state of an added
 // argument's type against a prior state without it. The argument's own
-// expression is not evaluated: whatever it yields is a value of the type.
+// expression is not evaluated: sweepable admits only forms that yield a value
+// of the type for every caller.
 type ValueSweep struct {
 	// Type is the type constraint of the argument.
 	Type string `json:"type"`
@@ -68,17 +87,29 @@ func (c *classifier) valueSweeps(specs []spec) map[int]string {
 	}
 	// Any other change may reach the resource through a reference, a file or
 	// a caller, so its plan could then do more than the added argument does.
+	// One in an example nothing else calls reaches that example's own blocks.
+	shared := map[string]bool{}
 	for _, s := range specs {
-		if out[s.sid] == "" && s.follows == nil && !c.sealedExample(path.Dir(s.file)) {
+		if out[s.sid] != "" || s.follows != nil {
+			continue
+		}
+		dir := path.Dir(s.file)
+		if !c.sealedExample(dir) {
 			return nil
+		}
+		shared[dir] = true
+	}
+	for _, s := range specs {
+		if shared[path.Dir(s.file)] {
+			delete(out, s.sid)
 		}
 	}
 	return out
 }
 
 // onlyAdds reports that the added argument is the whole change of its block,
-// that the block does not steer its own plan by a lifecycle rule, that the
-// value can be other than empty, and that nothing in the module reads it.
+// that the block does not steer its own plan by a lifecycle rule, that its
+// expression has a form whose value is known to be one of the type, and that nothing in the module reads it.
 func (c *classifier) onlyAdds(s spec) bool {
 	v := c.views[path.Dir(s.file)]
 	if v[0] == nil || v[1] == nil || v[1].unwalked {
@@ -87,6 +118,9 @@ func (c *classifier) onlyAdds(s spec) bool {
 	b, h := v[0].items["resource."+s.addr], v[1].items["resource."+s.addr]
 	if b == nil || h == nil || withoutAttr(b.block.Body, "", b.src, true) != withoutAttr(h.block.Body, s.attr, h.src, true) {
 		return false
+	}
+	if h.block.Body.Attributes[s.attr+"_all"] != nil {
+		return false // it would set the attribute that follows the argument
 	}
 	for _, nb := range h.block.Body.Blocks {
 		if nb.Type != "lifecycle" {
@@ -101,73 +135,175 @@ func (c *classifier) onlyAdds(s spec) bool {
 			return false
 		}
 	}
-	return !constantEmpty(s.h.expr) && !readsArgument(v[1], s.addr, s.attr)
+	return sweepable(v, b, h, s.h.expr) && !readsArgument(v[1], s.addr, s.attr)
 }
 
-// constantEmpty reports an expression that reads nothing and is null, holds
-// no element that is set, or cannot be evaluated here: it may plan no change
-// at all, so no value sweep stands for it.
-func constantEmpty(e hclsyntax.Expression) bool {
-	if len(e.Variables()) > 0 {
-		return false
-	}
-	val, diags := e.Value(nil)
-	if diags.HasErrors() || val.IsNull() || !val.IsWhollyKnown() {
+// sweepable reports an expression that yields a map(string), or the null of
+// an unset argument, for every caller: exactly var.<name>, or a merge of such
+// variables and of object literals with static keys whose values are strings
+// (see instanceName). merge ignores a null argument. Any other form may fail
+// or yield another type for some value, which no plan of the sweep shows.
+func sweepable(v [2]*view, b, h *item, e hclsyntax.Expression) bool {
+	if mapVar(v, e) {
 		return true
 	}
-	if !val.CanIterateElements() {
+	fc, ok := e.(*hclsyntax.FunctionCallExpr)
+	if !ok || fc.Name != "merge" || fc.ExpandFinal || len(fc.Args) == 0 {
 		return false
 	}
-	for it := val.ElementIterator(); it.Next(); {
-		if _, el := it.Element(); !el.IsNull() {
+	sets := false
+	for _, a := range fc.Args {
+		if mapVar(v, a) {
+			sets = true
+			continue
+		}
+		o, ok := a.(*hclsyntax.ObjectConsExpr)
+		if !ok {
+			return false
+		}
+		for _, it := range o.Items {
+			if _, static := staticKey(it.KeyExpr); !static || !instanceName(b, h, it.ValueExpr) {
+				return false
+			}
+			sets = true
+		}
+	}
+	return sets
+}
+
+// mapVar reports exactly var.<name> of a variable declared map(string) at
+// both revisions that is neither ephemeral, which a resource argument
+// refuses, nor sensitive.
+func mapVar(v [2]*view, e hclsyntax.Expression) bool {
+	st, ok := e.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(st.Traversal) != 2 || st.Traversal.RootName() != "var" || attrName(st.Traversal[1]) == "" {
+		return false
+	}
+	for _, side := range v {
+		it := side.items["variable."+attrName(st.Traversal[1])]
+		if it == nil {
+			return false
+		}
+		attrs := it.block.Body.Attributes
+		if attrs["type"] == nil || (&exprInfo{attrs["type"].Expr, it.src}).key() != hclnorm.Key([]byte("map(string)"), false) {
+			return false
+		}
+		for _, name := range []string{"ephemeral", "sensitive"} {
+			if a := attrs[name]; a != nil && !literalBool(a.Expr, false) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// instanceName reports a quoted string whose parts are literals, each.key in
+// a block with a for_each, or a reference that a plain string argument of the
+// block already reads at the base: that argument, unchanged, needs the same
+// instance and a value that is not null for every caller.
+func instanceName(b, h *item, e hclsyntax.Expression) bool {
+	parts, ok := nameParts(e)
+	if !ok {
+		return false
+	}
+	held := map[string]bool{}
+	for _, a := range b.block.Body.Attributes {
+		if ps, ok := nameParts(a.Expr); ok {
+			for _, p := range ps {
+				held[(&exprInfo{p, b.src}).key()] = true
+			}
+		}
+	}
+	for _, p := range parts {
+		if lit, ok := p.(*hclsyntax.LiteralValueExpr); ok {
+			if _, str := literalString(lit); !str {
+				return false // the null of "${null}" is no string
+			}
+			continue
+		}
+		if key := (&exprInfo{p, h.src}).key(); key == hclnorm.Key([]byte("each.key"), false) && h.block.Body.Attributes["for_each"] != nil {
+			continue
+		} else if !held[key] || !resourceName.MatchString(strings.TrimSpace(string(p.Range().SliceBytes(h.src)))) {
 			return false
 		}
 	}
 	return true
 }
 
-// attrAfter is the attribute read right after a resource address, past one
-// index or splat. Its bracket holds no other bracket.
-var attrAfter = regexp.MustCompile(`\A(?:\[[^\[\]]*\]|\.\*)?\.([A-Za-z_][A-Za-z0-9_-]*)`)
+// resourceName is the name of a managed resource, or of the instance of it
+// that each.key or a number picks.
+var resourceName = regexp.MustCompile(`\A[a-z][a-z0-9]*_[a-z0-9_]+\.[A-Za-z_][A-Za-z0-9_-]*(?:\[(?:each\.key|[0-9]+)\])?\.name\z`)
+
+// nameParts are the parts of a quoted string: its literals and the
+// expressions it interpolates. A heredoc is none.
+func nameParts(e hclsyntax.Expression) ([]hclsyntax.Expression, bool) {
+	switch x := e.(type) {
+	case *hclsyntax.TemplateExpr:
+		return x.Parts, true
+	case *hclsyntax.TemplateWrapExpr:
+		return []hclsyntax.Expression{x.Wrapped}, true
+	}
+	return nil, false
+}
 
 // readsArgument reports whether an expression of the module may read the
-// argument attr of the resource addr, or its tags_all, which holds tags: it
-// names one of them, or the resource as a whole. A depends_on of a managed
-// resource only orders. One of a data source or module defers its reads while
-// the resource has a pending change, so it counts.
+// argument attr of the resource addr, or its <attr>_all: every reference to
+// the resource counts but one that reads another plain attribute of it, past
+// one index or splat at most. A depends_on of a managed resource only orders.
+// One of a data source or module defers its reads while the resource has a
+// pending change, so it counts.
 func readsArgument(v *view, addr, attr string) bool {
-	order := map[*hclsyntax.ScopeTraversalExpr]bool{}
-	src := map[string][]byte{}
+	safe := map[*hclsyntax.ScopeTraversalExpr]bool{}
 	for _, it := range v.items {
-		src[it.file] = it.src
 		if it.kind != itemResource || it.block.Body.Attributes["depends_on"] == nil {
 			continue
 		}
 		_ = hclsyntax.VisitAll(it.block.Body.Attributes["depends_on"].Expr, func(n hclsyntax.Node) hcl.Diagnostics {
 			if st, ok := n.(*hclsyntax.ScopeTraversalExpr); ok {
-				order[st] = true
+				safe[st] = true
 			}
 			return nil
 		})
 	}
+	other := func(tr hcl.Traversal) bool {
+		if len(tr) == 0 {
+			return false
+		}
+		name := attrName(tr[0])
+		return name != "" && name != attr && name != attr+"_all"
+	}
+	// whole marks e as safe when it is the resource itself, of which the
+	// parent expression reads another attribute.
+	whole := func(e hclsyntax.Expression, read hcl.Traversal) {
+		if st, ok := e.(*hclsyntax.ScopeTraversalExpr); ok && len(facts.Unaliased(st.Traversal)) == 2 && other(read) {
+			safe[st] = true
+		}
+	}
 	found := false
 	for _, f := range v.files {
+		// A parent is visited before its children.
 		_ = hclsyntax.VisitAll(f.body, func(n hclsyntax.Node) hcl.Diagnostics {
-			st, ok := n.(*hclsyntax.ScopeTraversalExpr)
-			if !ok || order[st] {
-				return nil
-			}
-			tr := facts.Unaliased(st.Traversal)
-			if len(tr) < 2 || tr.RootName()+"."+attrName(tr[1]) != addr {
-				return nil
-			}
-			// A file with no block has no source here; its reads count.
-			var m [][]byte
-			if data, end := src[f.path], tr[1].SourceRange().End.Byte; end <= len(data) {
-				m = attrAfter.FindSubmatch(data[end:])
-			}
-			if m == nil || string(m[1]) == attr || string(m[1]) == attr+"_all" {
-				found = true
+			switch e := n.(type) {
+			case *hclsyntax.RelativeTraversalExpr:
+				if ix, ok := e.Source.(*hclsyntax.IndexExpr); ok {
+					whole(ix.Collection, e.Traversal)
+				}
+			case *hclsyntax.SplatExpr:
+				if each, ok := e.Each.(*hclsyntax.RelativeTraversalExpr); ok && each.Source == hclsyntax.Expression(e.Item) {
+					whole(e.Source, each.Traversal)
+				}
+			case *hclsyntax.ScopeTraversalExpr:
+				tr := facts.Unaliased(e.Traversal)
+				if safe[e] || len(tr) < 2 || tr.RootName()+"."+attrName(tr[1]) != addr {
+					return nil
+				}
+				rest := tr[2:]
+				if len(rest) > 0 {
+					if _, ok := rest[0].(hcl.TraverseIndex); ok {
+						rest = rest[1:]
+					}
+				}
+				found = found || !other(rest)
 			}
 			return nil
 		})
@@ -175,56 +311,140 @@ func readsArgument(v *view, addr, attr string) bool {
 	return found
 }
 
-// decideValueSweep returns why the L3 runs of a value sweep do not show that
-// the added argument only updates its resource in place, or "" when they do:
-// every required case observed at both revisions, no action planned at the
-// base, where the argument is null, and at the head an update, or no action
-// for a value the provider keeps equal to the prior one, with one update at
-// least.
-func decideValueSweep(t Trigger, l *Ladder) string {
-	if len(t.ValueSweep.Cases) == 0 {
-		return "the value sweep lists no case"
+// valueSweepRun returns the one L3 run that can decide a value sweep, or why there
+// is none: the record pins the version the target was measured with and no
+// other version of the provider, the run names that fixture, and its
+// observations are the engine's own cases, in order, at both revisions. A
+// second run is refused: its evidence may come from another fixture.
+func valueSweepRun(t Trigger, l *Ladder) (LadderRun, string) {
+	typ, _, _ := strings.Cut(deref(t.Address), ".")
+	target := curatedSweeps[typ][deref(t.Attribute)]
+	pinned := 0
+	for _, p := range l.Pins {
+		if p.Source == awsSource {
+			pinned++
+			if p.Version != target.version {
+				return LadderRun{}, "the record pins another provider version than the value sweep was measured with"
+			}
+		}
 	}
-	pairs, why := levelPairs(t.ID, LevelL3, l, t.ValueSweep.Cases)
+	if pinned != 1 {
+		return LadderRun{}, "the record does not pin the provider of the value sweep once"
+	}
+	var runs []LadderRun
+	for _, r := range l.Runs {
+		if r.TriggerID == t.ID && r.Level == LevelL3 {
+			runs = append(runs, r)
+		}
+	}
+	if len(runs) != 1 || len(validRuns(l, t.ID, []string{LevelL3})) != 1 || runs[0].Observations == nil {
+		return LadderRun{}, "L3 has not one run with a valid control"
+	}
+	r := runs[0]
+	var fx struct {
+		Library string `json:"library"`
+		Base    string `json:"base_tree_sha256"`
+		Head    string `json:"head_tree_sha256"`
+	}
+	if json.Unmarshal(r.Observations.Fixture, &fx) != nil || fx.Library != typ+"/aws-"+target.version {
+		return LadderRun{}, "the L3 run names another fixture than the value sweep's"
+	}
+	if sum := sha256.Sum256([]byte("base:" + fx.Base + "\nhead:" + fx.Head + "\n")); hex.EncodeToString(sum[:]) != deref(r.FixtureSHA256) {
+		return LadderRun{}, "the L3 run's fixture hash is not that of its trees"
+	}
+	for _, obs := range [][]Observation{r.Observations.Base, r.Observations.Head} {
+		if !slices.EqualFunc(obs, t.ValueSweep.Cases, func(o Observation, c Case) bool {
+			return o.Case == c.ID && caseInputsMatch(o.Inputs, c.Inputs)
+		}) {
+			return LadderRun{}, "the L3 run does not observe the value sweep's cases in order"
+		}
+	}
+	return r, ""
+}
+
+// decideValueSweep returns why the runs of a value sweep do not show that the
+// added argument only updates its resource in place, or "" when they do: no
+// run of the trigger at any level plans another action at the head, and in
+// the one L3 run every case shows, by its own value, what it must.
+func decideValueSweep(t Trigger, l *Ladder) string {
+	if !validValueSweep(t) {
+		return "the value sweep is not the one the engine builds"
+	}
+	for _, r := range validRuns(l, t.ID, []string{LevelL3, LevelL4}) {
+		if r.Observations == nil {
+			continue
+		}
+		for _, o := range r.Observations.Head {
+			if o.Action != nil && *o.Action != "update" && *o.Action != "no-op" {
+				return r.Level + " case \"" + o.Case + "\" plans " + *o.Action
+			}
+		}
+	}
+	r, why := valueSweepRun(t, l)
 	if why != "" {
 		return why
 	}
-	updates := 0
-	for _, p := range pairs {
-		same := func(o Observation) bool {
-			return deref(o.Action) == "no-op" && o.UnchangedVsPrior != nil && *o.UnchangedVsPrior
+	for i, c := range t.ValueSweep.Cases {
+		if !unset(r.Observations.Base[i]) {
+			return "L3 case \"" + c.ID + "\" plans a change with no argument"
 		}
-		switch {
-		case failed(p.base) || failed(p.head):
-			return "L3 case \"" + p.id + "\" has no plan"
-		case !same(p.base) || !jsonEqual(p.base.Value, []byte("null")):
-			return "L3 case \"" + p.id + "\" plans a change with no argument"
-		case deref(p.head.Action) == "update":
-			updates++
-		case !same(p.head):
-			return "L3 case \"" + p.id + "\" plans neither an update nor the prior value"
+		if !showsCase(r.Observations.Head[i], c.Inputs["value"]) {
+			return "L3 case \"" + c.ID + "\" does not show the plan of its value"
 		}
-	}
-	if updates == 0 {
-		return "no L3 case plans an update"
 	}
 	return ""
 }
 
-// evalSweptClaim decides a claim on a value sweep trigger. The sweep plans
-// values, not the argument's expression, so it decides a planned action
-// alone: update holds when every value that changes anything updates, and
-// no-op depends on the value.
+// usable reports an observation of a plan that succeeded and hides nothing.
+func usable(o Observation) bool {
+	return !failed(o) && !o.Sensitive && !o.Redacted && o.Known != nil && o.Action != nil
+}
+
+// unset reports the plan of no argument: no action, and the null of the prior
+// state kept.
+func unset(o Observation) bool {
+	return usable(o) && *o.Known && *o.Action == "no-op" && sameBool(o.UnchangedVsPrior, new(true)) && jsonEqual(o.Value, []byte("null"))
+}
+
+// showsCase reports the plan one value of the sweep must have: an unknown
+// value updates and stays unknown, a value with an element set updates to
+// exactly that value, and one with none is the null of no argument.
+func showsCase(o Observation, in CaseInput) bool {
+	if in.Unknown || len(in.UnknownElements) > 0 {
+		return usable(o) && !*o.Known && *o.Action == "update" && slices.Equal(o.UnknownInputs, []string{"value"}) && o.UnchangedVsPrior == nil
+	}
+	if len(o.UnknownInputs) > 0 {
+		return false
+	}
+	var els map[string]json.RawMessage
+	if json.Unmarshal(in.Value, &els) != nil {
+		return false
+	}
+	for _, v := range els {
+		if !jsonEqual(v, []byte("null")) {
+			return usable(o) && *o.Known && *o.Action == "update" && sameBool(o.UnchangedVsPrior, new(false)) && jsonEqual(o.Value, in.Value)
+		}
+	}
+	return unset(o)
+}
+
+// evalSweptClaim decides a claim on a value sweep trigger. A contradiction in
+// any run of a level the trigger selects refutes it. The sweep plans values,
+// not the argument's expression, so it verifies a planned action alone:
+// update holds when every value that changes anything updates, and no-op at
+// the head depends on the value.
 func evalSweptClaim(c Claim, t Trigger, l *Ladder) (string, string) {
 	if c.PredicateType != PredPlanAction {
+		plans := *l
+		plans.Runs = validRuns(l, t.ID, []string{LevelL4})
+		if state, why := evalClaim(c, t.Levels, &plans); state == StateRefuted {
+			return state, why
+		}
 		return StateUnverifiable, "L3 plans the values of the argument's type, not its expression, which decides only a planned action"
 	}
 	head := c.Revision == "head"
-	if head && c.Action == "no-op" {
-		return StateUnverifiable, "whether the argument plans no change depends on its value"
-	}
 	support := 0
-	for _, r := range validRuns(l, t.ID, []string{LevelL3}) {
+	for _, r := range validRuns(l, t.ID, []string{LevelL3, LevelL4}) {
 		if r.Observations == nil {
 			continue
 		}
@@ -233,16 +453,21 @@ func evalSweptClaim(c Claim, t Trigger, l *Ladder) (string, string) {
 			obs = r.Observations.Head
 		}
 		for _, o := range obs {
-			if head && c.Action == "update" && deref(o.Action) == "no-op" {
-				continue // the value is no change, such as an empty map
+			// A value of the sweep that is no change, such as an empty map, says
+			// nothing of update, and one that is says nothing of no-op.
+			if r.Level == LevelL3 && head && (c.Action == "update" && deref(o.Action) == "no-op" || c.Action == "no-op" && deref(o.Action) == "update") {
+				continue
 			}
 			switch judge(c, o) {
 			case vContradict:
-				return StateRefuted, "L3 " + c.Revision + " case \"" + o.Case + "\" contradicts it"
+				return StateRefuted, r.Level + " " + c.Revision + " case \"" + o.Case + "\" contradicts it"
 			case vSupport:
 				support++
 			}
 		}
+	}
+	if head && c.Action == "no-op" {
+		return StateUnverifiable, "whether the argument plans no change depends on its value"
 	}
 	if why := decideValueSweep(t, l); why != "" {
 		return StateUnverifiable, why
@@ -253,9 +478,19 @@ func evalSweptClaim(c Claim, t Trigger, l *Ladder) (string, string) {
 	return StateVerified, "every value of the argument's type that changes the resource plans it"
 }
 
-// validValueSweep reports a trigger whose value sweep a report may carry:
-// one that selects L3, with cases over the one input "value".
+// validValueSweep reports a trigger with no value sweep, or with exactly the
+// one the engine builds for a curated target.
 func validValueSweep(t Trigger) bool {
-	return t.ValueSweep == nil || slices.Contains(t.Levels, LevelL3) && t.BaseAbsent && parseType(t.ValueSweep.Type) != cty.DynamicPseudoType &&
-		!slices.ContainsFunc(t.ValueSweep.Cases, func(c Case) bool { _, ok := c.Inputs["value"]; return !ok || len(c.Inputs) != 1 })
+	if t.ValueSweep == nil {
+		return true
+	}
+	typ, name, _ := strings.Cut(deref(t.Address), ".")
+	target, ok := ValueSweepType(typ, deref(t.Attribute))
+	if !ok || name == "" || strings.Contains(name, ".") || t.ChangeKind != KindAdded || !t.BaseAbsent || deref(t.BaseExpr) != "null" ||
+		!slices.Equal(t.Levels, []string{LevelL3, LevelL4}) || t.ValueSweep.Type != target {
+		return false
+	}
+	got, err1 := json.Marshal(t.ValueSweep.Cases)
+	want, err2 := json.Marshal(newValueSweep(target).Cases)
+	return err1 == nil && err2 == nil && jsonEqual(got, want)
 }
