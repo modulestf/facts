@@ -446,9 +446,10 @@ func TestCategories(t *testing.T) {
 	}
 }
 
-// TestDescriptionMustBeConstant: a description change is inert only when the
-// head's value is a constant Terraform reads as a string. Any other
-// expression stops the module from loading.
+// TestDescriptionMustBeConstant: a description change is inert only when both
+// revisions hold a plain constant that converts to a string, or no
+// description. Any other expression is outside the classifier's supported
+// subset and gives a trigger with no level.
 func TestDescriptionMustBeConstant(t *testing.T) {
 	blocks := []struct{ name, open, cat string }{
 		{"variable", "variable \"d\" {\n  type = string\n", CatTypeValidation},
@@ -527,7 +528,8 @@ func TestDescriptionNotEvaluated(t *testing.T) {
 }
 
 // TestNewBlockWithRefusedDescription: a new variable or output whose
-// description Terraform refuses has no level and follows no other trigger.
+// description is outside the supported subset has no level and follows no
+// other trigger.
 func TestNewBlockWithRefusedDescription(t *testing.T) {
 	const res = "resource \"aws_s3_bucket\" \"b\" {\n  bucket = "
 	for name, c := range map[string]struct{ base, head string }{

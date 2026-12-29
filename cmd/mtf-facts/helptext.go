@@ -335,8 +335,10 @@ data blocks that no expression reads whole or by path or path_prefix; and
 what replace replaces, what split splits on, what trim, trimprefix and
 trimsuffix remove, and what startswith, endswith and strcontains look for.
 A shell command, a dynamic path, a template that does not parse and a path
-that leaves the tree reach every file, and so does a read of a symbolic link.
-Letter case does not count.
+that leaves the tree reach every file. A read of a symbolic link in the
+scanned tree makes the change not inert; only the first module that reads a
+link counts as its reader, and with --module-root a link outside the scanned
+directories is not seen. Letter case does not count.
 
 When the examples cannot be ranked, fallback says why and every example has
 reason all: unparsed when an HCL file cannot be parsed, dynamic-source when

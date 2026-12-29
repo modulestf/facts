@@ -552,8 +552,11 @@ func (s *siteScan) call(x *hclsyntax.FunctionCallExpr) {
 	}
 }
 
-// linkSites returns a site that may read any file for each symbolic link one
-// of sites may read, or read through: the link stands for another file.
+// linkSites returns a site that may read any file for each symbolic link of t
+// that one of sites may read, or read through: the link stands for another
+// file. It keeps the first such site of a link only, so another module that
+// reads the same link is not recorded as a reader, and it sees no link outside
+// t, such as one in a sibling of the module under review.
 func linkSites(t *Tree, sites []ReadSite, lim Limits) ([]ReadSite, error) {
 	roots := exampleRoots(t)
 	var out []ReadSite

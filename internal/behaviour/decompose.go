@@ -34,7 +34,7 @@ const (
 
 const (
 	reasonMoved       = "a moved or renamed address needs prior state, so it stays unverifiable"
-	reasonDescription = "a description that is not a plain constant string at both revisions is not evaluated, so what the change does is not known"
+	reasonDescription = "a description is outside the subset of expressions the classifier supports there, a plain constant string at both revisions, so what the change does is not known"
 	reasonApplyTime   = "a provisioner or connection runs at apply time, which no plan shows, so it stays unverifiable"
 	reasonDataRead    = "a data source is not planned at L3: an unknown argument defers its read to apply, which L1 shows; " +
 		"a deferral by depends_on or by a pending change of a dependency is not modelled, so no claim that the read is not deferred can verify"
@@ -628,8 +628,8 @@ func attrCategory(kind, name string, top bool) (cat string, skip bool) {
 }
 
 // constantString reports an expression constant accepts whose value converts
-// to a string, or none at all. The classifier evaluates no other description,
-// so it cannot say what one does.
+// to a string, or none at all: the subset of descriptions the classifier
+// supports. It cannot say what any other does.
 func constantString(x *exprInfo) bool {
 	if x == nil {
 		return true
