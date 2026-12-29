@@ -920,6 +920,70 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 			d.add(s)
 		}
 	}
+	d.order(bi, hi, bb, hb, prefix, ctx)
+}
+
+// order emits a trigger for blocks of one type whose order across the group
+// keys of groups changed, which a comparison group by group does not see: a
+// dynamic block moved across a static one makes the elements of a list block
+// in another order, and provisioners run in the order they are written. A
+// block added or removed has a trigger of its own.
+func (d *decomposer) order(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string, ctx *resourceCtx) {
+	bo, ho := blockOrder(bb), blockOrder(hb)
+	for _, typ := range slices.Sorted(maps.Keys(ho)) {
+		b, h := bo[typ], ho[typ]
+		if len(b) != len(h) {
+			continue
+		}
+		var bk, hk []string
+		for i := range h {
+			bk, hk = append(bk, groupKey(b[i])), append(hk, groupKey(h[i]))
+		}
+		i := 0
+		for i < len(hk) && bk[i] == hk[i] {
+			i++
+		}
+		if i == len(hk) {
+			continue
+		}
+		if !slices.Equal(slices.Sorted(slices.Values(bk)), slices.Sorted(slices.Values(hk))) {
+			continue
+		}
+		s := spec{file: hi.file, line: h[i].TypeRange.Start.Line, cat: CatDynamic, kind: KindModified, addr: hi.addr,
+			attr: strings.Join(append(slices.Clone(prefix), groupKey(h[i])), "."), res: ctx, reason: reasonBlock}
+		if typ == "provisioner" {
+			s.cat, s.reason, s.noLevels = CatUnclassified, reasonApplyTime, true
+		}
+		d.add(s)
+	}
+}
+
+// blockOrder lists the blocks of a body by the type of block they make, in
+// source order. A "_" block, which can hold any type, is in each list.
+func blockOrder(b *hclsyntax.Body) map[string][]*hclsyntax.Block {
+	out := map[string][]*hclsyntax.Block{}
+	if b == nil {
+		return out
+	}
+	typeOf := func(nb *hclsyntax.Block) string {
+		if nb.Type == "dynamic" && len(nb.Labels) == 1 {
+			return nb.Labels[0]
+		}
+		return nb.Type
+	}
+	for _, nb := range b.Blocks {
+		if nb.Type != "_" {
+			out[typeOf(nb)] = nil
+		}
+	}
+	for _, nb := range b.Blocks {
+		for typ := range out {
+			if nb.Type == "_" || typeOf(nb) == typ {
+				out[typ] = append(out[typ], nb)
+			}
+		}
+	}
+	return out
 }
 
 // canonicalBlocks is a key of a list of blocks that leaves out layout,

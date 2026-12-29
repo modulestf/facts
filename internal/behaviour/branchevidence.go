@@ -6,6 +6,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/modulestf/facts/internal/hclnorm"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -48,12 +49,21 @@ func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool) string {
 // showsBlock is showsArg for every change in a block a plan shows was made
 // (planShowsBlock). b is nil for a block the change adds: it is new as a
 // whole, so an argument of it that is null there is no change to a caller.
+//
+// A dynamic block inside it makes elements of the block, never the block, so
+// it cannot stand in for it: the planned element is made by the block itself,
+// and Terraform evaluates every argument of the content, and of the static
+// blocks in it, for each element. An edit there ran, provided the inner
+// dynamic blocks and the values the block hands them are the same.
 func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string {
 	side := func(b *hclsyntax.Body, name string, src []byte) *exprInfo {
 		if b == nil || b.Attributes[name] == nil {
 			return nil
 		}
 		return &exprInfo{b.Attributes[name].Expr, src}
+	}
+	if holdsDynamic(h) && (b == nil || h.Type == "dynamic" && withoutAttr(b.Body, "", bsrc, false) != withoutAttr(h.Body, "", hsrc, false)) {
+		return reasonBlock
 	}
 	var walk func(bb, hb *hclsyntax.Body, dynamic bool) string
 	walk = func(bb, hb *hclsyntax.Body, dynamic bool) string {
@@ -84,6 +94,12 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 			if bb != nil {
 				if bb.Blocks[i].Type != nb.Type || !slices.Equal(bb.Blocks[i].Labels, nb.Labels) {
 					return reasonBlock
+				}
+				if nb.Type == "dynamic" {
+					if hclnorm.Key(bb.Blocks[i].Range().SliceBytes(bsrc), true) != hclnorm.Key(nb.Range().SliceBytes(hsrc), true) {
+						return reasonBlock
+					}
+					continue
 				}
 				in = bb.Blocks[i].Body
 			}
