@@ -94,7 +94,34 @@ func TestValueSweepSelection(t *testing.T) {
 			head: policyBlock(addTags) + "output \"o\" {\n  value = values(aws_iam_policy.service)[*].tags\n}\n"},
 		"a data source that depends on it": {base: policyBlock("") + "data \"aws_region\" \"r\" {\n  depends_on = [aws_iam_policy.service]\n}\n",
 			head: policyBlock(addTags) + "data \"aws_region\" \"r\" {\n  depends_on = [aws_iam_policy.service]\n}\n"},
-		"for_each changed with it": {base: policyBlock(""), head: strings.Replace(policyBlock(addTags), `["a"]`, `["a", "b"]`, 1)},
+		"an attribute past a literal index":            {base: policyBlock("") + "output \"o\" {\n  value = resource.aws_iam_policy.service[\"a\"].arn\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = resource.aws_iam_policy.service[\"a\"].arn\n}\n", want: true},
+		"an attribute past a splat":                    {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service[*].arn\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service[*].arn\n}\n"},
+		"an attribute past a legacy splat":             {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service.*.arn\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service.*.arn\n}\n"},
+		"an attribute past a computed index":           {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service[var.policy].arn\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service[var.policy].arn\n}\n"},
+		"an index key that spells another attribute":   {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service[\"a].arn\"].tags\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service[\"a].arn\"].tags\n}\n"},
+		"a computed key that spells another attribute": {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service[\"${var.policy}].arn\"].tags\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service[\"${var.policy}].arn\"].tags\n}\n"},
+		"a comment that spells another attribute":      {base: policyBlock("") + "output \"o\" {\n  value = (aws_iam_policy.service /* .arn */ [\"a\"].tags)\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = (aws_iam_policy.service /* .arn */ [\"a\"].tags)\n}\n"},
+		"tags past a splat":                            {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service[*].tags\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service[*].tags\n}\n"},
+		"tags_all past a computed index":               {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service[var.policy].tags_all\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service[var.policy].tags_all\n}\n"},
+		"an attribute read by index":                   {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service[\"a\"][\"tags\"]\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service[\"a\"][\"tags\"]\n}\n"},
+		"the resource in parentheses":                  {base: policyBlock("") + "output \"o\" {\n  value = (aws_iam_policy.service)[\"a\"].arn\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = (aws_iam_policy.service)[\"a\"].arn\n}\n"},
+		"a for over the resource":                      {base: policyBlock("") + "output \"o\" {\n  value = [for p in aws_iam_policy.service : p.tags]\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = [for p in aws_iam_policy.service : p.tags]\n}\n"},
+		"two splats":                                   {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service[*][*].arn\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service[*][*].arn\n}\n"},
+		"an attribute of the instance of each.key":     {base: policyBlock("") + "resource \"aws_iam_policy_attachment\" \"a\" {\n  for_each   = toset([\"a\"])\n  policy_arn = aws_iam_policy.service[each.key].arn\n}\n", head: policyBlock(addTags) + "resource \"aws_iam_policy_attachment\" \"a\" {\n  for_each   = toset([\"a\"])\n  policy_arn = aws_iam_policy.service[each.key].arn\n}\n", want: true},
+		"an attribute of the instance of each.value":   {base: policyBlock("") + "resource \"aws_iam_policy_attachment\" \"a\" {\n  for_each   = toset([\"a\"])\n  policy_arn = aws_iam_policy.service[each.value].arn\n}\n", head: policyBlock(addTags) + "resource \"aws_iam_policy_attachment\" \"a\" {\n  for_each   = toset([\"a\"])\n  policy_arn = aws_iam_policy.service[each.value].arn\n}\n"},
+		"tags of the instance of each.key":             {base: policyBlock("") + "resource \"aws_iam_policy_attachment\" \"a\" {\n  for_each   = toset([\"a\"])\n  policy_arn = aws_iam_policy.service[each.key].tags\n}\n", head: policyBlock(addTags) + "resource \"aws_iam_policy_attachment\" \"a\" {\n  for_each   = toset([\"a\"])\n  policy_arn = aws_iam_policy.service[each.key].tags\n}\n"},
+		"an attribute of one instance":                 {base: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n}\noutput \"o\" {\n  value = aws_iam_policy.service.arn\n}\n", head: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n  tags = var.tags\n}\noutput \"o\" {\n  value = aws_iam_policy.service.arn\n}\n", want: true},
+		"tags of an instance past a splat":             {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service[*].a.tags\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service[*].a.tags\n}\n"},
+		"an instance by name":                          {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service.a.tags\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service.a.tags\n}\n"},
+		"an attribute with no instance":                {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service.arn\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service.arn\n}\n"},
+		"a dynamic index of one instance":              {base: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n}\noutput \"o\" {\n  value = aws_iam_policy.service[var.policy].a\n}\n", head: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n  tags = var.tags\n}\noutput \"o\" {\n  value = aws_iam_policy.service[var.policy].a\n}\n"},
+		"a literal index of one instance":              {base: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n}\noutput \"o\" {\n  value = aws_iam_policy.service[\"tags\"].a\n}\n", head: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n  tags = var.tags\n}\noutput \"o\" {\n  value = aws_iam_policy.service[\"tags\"].a\n}\n"},
+		"each.key on one instance":                     {base: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n}\noutput \"o\" {\n  value = aws_iam_policy.service[each.key].arn\n}\n", head: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n  tags = var.tags\n}\noutput \"o\" {\n  value = aws_iam_policy.service[each.key].arn\n}\n"},
+		"a computed key":                               {base: policyBlock("") + "output \"o\" {\n  value = aws_iam_policy.service[\"${each.key}\"].arn\n}\n", head: policyBlock(addTags) + "output \"o\" {\n  value = aws_iam_policy.service[\"${each.key}\"].arn\n}\n"},
+		"tags_all set beside it":                       {base: policyBlock("  tags_all = var.tags\n"), head: policyBlock(addTags + "  tags_all = var.tags\n")},
+		"a conditional over the variable":              {base: policyBlock(""), head: policyBlock("  tags = var.policy != \"\" ? var.tags : {}\n")},
+		"a data source":                                {base: "data \"aws_iam_policy\" \"service\" {\n  name = \"a\"\n}\n", head: "data \"aws_iam_policy\" \"service\" {\n  name = \"a\"\n  tags = var.tags\n}\n", addr: "data.aws_iam_policy.service"},
+		"for_each changed with it":                     {base: policyBlock(""), head: strings.Replace(policyBlock(addTags), `["a"]`, `["a", "b"]`, 1)},
 		"count added with it": {base: "resource \"aws_iam_policy\" \"service\" {\n  policy = var.policy\n}\n",
 			head: "resource \"aws_iam_policy\" \"service\" {\n  count  = 1\n  policy = var.policy\n  tags   = var.tags\n}\n"},
 		"another attribute changed with it": {base: policyBlock(""), head: strings.Replace(policyBlock(addTags), "= \"${aws", "= \"x-${aws", 1)},
@@ -112,11 +139,11 @@ func TestValueSweepSelection(t *testing.T) {
 		"a string variable in a merge":      {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"b\" }, var.policy)\n")},
 		"an index of the variable":          {base: policyBlock(""), head: policyBlock("  tags = var.tags[\"a\"]\n")},
 		"an expanded merge":                 {base: policyBlock(""), head: policyBlock("  tags = merge([var.tags]...)\n")},
-		"a conditional over the variable":   {base: policyBlock(""), head: policyBlock("  tags = merge({ a = var.policy != \"\" ? \"x\" : \"y\" }, var.tags)\n")},
+		"a conditional as a value":          {base: policyBlock(""), head: policyBlock("  tags = merge({ a = var.policy != \"\" ? \"x\" : \"y\" }, var.tags)\n")},
 		"a variable as a value":             {base: policyBlock(""), head: policyBlock("  tags = merge({ a = var.policy }, var.tags)\n")},
 		"a list as a value":                 {base: policyBlock(""), head: policyBlock("  tags = merge({ a = [\"b\"] }, var.tags)\n")},
 		"a null as a value":                 {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"${null}\" }, var.tags)\n")},
-		"a computed key":                    {base: policyBlock(""), head: policyBlock("  tags = merge({ (var.policy) = \"b\" }, var.tags)\n")},
+		"a computed map key":                {base: policyBlock(""), head: policyBlock("  tags = merge({ (var.policy) = \"b\" }, var.tags)\n")},
 		"a name no base argument reads":     {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"${aws_iam_role.other[each.key].name}\" }, var.tags)\n")},
 		"another attribute of the role":     {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"${aws_iam_role.r[each.key].arn}\" }, var.tags)\n")},
 		"each.value in a name":              {base: policyBlock(""), head: policyBlock("  tags = merge({ a = \"${each.value}\" }, var.tags)\n")},
@@ -202,7 +229,7 @@ func TestValueSweepSelection(t *testing.T) {
 // sweepLadder is the record of the plans the pinned provider makes for
 // aws_iam_policy.tags.
 func sweepLadder(vs *ValueSweep) *Ladder {
-	yes, no, noop, update := true, false, "no-op", "update"
+	yes, no, noop, update, length := true, false, "no-op", "update", int64(1)
 	var base, head []Observation
 	for _, c := range vs.Cases {
 		raws := map[string]json.RawMessage{}
@@ -210,21 +237,24 @@ func sweepLadder(vs *ValueSweep) *Ladder {
 			raws[k], _ = json.Marshal(v)
 		}
 		in := c.Inputs["value"]
-		unset := Observation{Case: c.ID, Known: &yes, Inputs: raws, Action: &noop, UnchangedVsPrior: &yes, Value: json.RawMessage("null")}
+		unset := Observation{Case: c.ID, Known: &yes, WhollyUnknown: &no, UnknownMask: json.RawMessage("false"), Inputs: raws, Action: &noop,
+			UnchangedVsPrior: &yes, Value: json.RawMessage("null")}
 		o := unset
 		switch {
 		case in.Unknown || in.UnknownElements != nil:
 			unset.UnknownInputs = []string{"value"}
 			o = Observation{Case: c.ID, Known: &no, WhollyUnknown: &yes, UnknownInputs: []string{"value"}, Inputs: raws, Action: &update, UnknownMask: json.RawMessage("true")}
 		case c.ID != "empty" && c.ID != "null-element":
-			o = Observation{Case: c.ID, Known: &yes, Inputs: raws, Action: &update, UnchangedVsPrior: &no, Value: in.Value}
+			o = Observation{Case: c.ID, Known: &yes, WhollyUnknown: &no, UnknownMask: json.RawMessage("false"), Length: &length, Inputs: raws, Action: &update,
+				UnchangedVsPrior: &no, Value: in.Value}
 		}
 		base, head = append(base, unset), append(head, o)
 	}
 	valid, tree := "valid", strings.Repeat("a", 64)
 	sum := sha256.Sum256([]byte("base:" + tree + "\nhead:" + tree + "\n"))
 	sha := hex.EncodeToString(sum[:])
-	fx := json.RawMessage(`{"library":"aws_iam_policy/aws-6.70.0","base_tree_sha256":"` + tree + `","head_tree_sha256":"` + tree + `"}`)
+	fx := json.RawMessage(`{"library":"aws_iam_policy/aws-6.70.0","base_tree_sha256":"` + tree + `","head_tree_sha256":"` + tree +
+		`","prior_sha256":"` + tree + `","control":{"case":"control","action":"no-op","baseline":true}}`)
 	return &Ladder{SchemaVersion: 1, Pins: []Pin{{Source: awsSource, Version: "6.70.0", SHA256: tree}},
 		Runs: []LadderRun{{TriggerID: "T-001", Level: LevelL3, State: "ran", Control: &valid,
 			FixtureSHA256: &sha, Observations: &Observations{Base: base, Head: head, Fixture: fx}}},
@@ -254,6 +284,12 @@ func TestValueSweepEval(t *testing.T) {
 		}
 	}
 	act := func(a string) func(*Observation) { return func(o *Observation) { o.Action = &a } }
+	fixture := func(old, repl string) func(*Ladder) {
+		return func(l *Ladder) {
+			o := l.Runs[0].Observations
+			o.Fixture = json.RawMessage(strings.Replace(string(o.Fixture), old, repl, 1))
+		}
+	}
 	atL4 := func(a string) func(*Ladder) {
 		return func(l *Ladder) {
 			o := l.Runs[0].Observations.Head[0]
@@ -309,7 +345,35 @@ func TestValueSweepEval(t *testing.T) {
 		"an unknown case that plans nothing":    {claims: []Claim{action("head", "update")}, edit: set("unknown", "head", act("no-op")), trigger: StateUnverifiable, claim: StateUnverifiable},
 		"an empty map that updates":             {claims: []Claim{action("head", "update")}, edit: set("empty", "head", act("update")), trigger: StateUnverifiable, claim: StateUnverifiable},
 		"a sensitive base":                      {claims: []Claim{action("head", "update")}, edit: set("typical", "base", func(o *Observation) { o.Sensitive = true }), trigger: StateUnverifiable, claim: StateUnverifiable},
-		"cases out of order":                    {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) { h := l.Runs[0].Observations.Head; h[0], h[1] = h[1], h[0] }, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"no tree hashes": {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) {
+			o := l.Runs[0].Observations
+			o.Fixture = json.RawMessage(`{"library":"aws_iam_policy/aws-6.70.0","prior_sha256":"` + strings.Repeat("a", 64) + `","control":{"case":"control","action":"no-op","baseline":true}}`)
+			sum := sha256.Sum256([]byte("base:\nhead:\n"))
+			h := hex.EncodeToString(sum[:])
+			l.Runs[0].FixtureSHA256 = &h
+		}, trigger: StateUnverifiable, claim: StateUnverifiable},
+		"no prior state hash":                  {claims: []Claim{action("head", "update")}, edit: fixture("\"prior_sha256\"", "\"x\""), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a control off its baseline":           {claims: []Claim{action("head", "update")}, edit: fixture("\"baseline\":true", "\"baseline\":false"), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a control that replaces":              {claims: []Claim{action("head", "update")}, edit: fixture("\"action\":\"no-op\"", "\"action\":\"replace\""), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a control that updates":               {claims: []Claim{action("head", "update")}, edit: fixture("\"action\":\"no-op\"", "\"action\":\"update\""), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"another control case":                 {claims: []Claim{action("head", "update")}, edit: fixture("\"case\":\"control\"", "\"case\":\"typical\""), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"no control":                           {claims: []Claim{action("head", "update")}, edit: fixture("\"control\":{", "\"x\":{"), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an unknown value with no mask":        {claims: []Claim{action("head", "update")}, edit: set("unknown", "head", func(o *Observation) { o.UnknownMask = nil }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an unknown value with a known mask":   {claims: []Claim{action("head", "update")}, edit: set("unknown", "head", func(o *Observation) { o.UnknownMask = json.RawMessage("false") }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an unknown value with a partial mask": {claims: []Claim{action("head", "update")}, edit: set("unknown-element", "head", func(o *Observation) { o.UnknownMask = json.RawMessage(`{"k":true}`) }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an unknown value not wholly unknown":  {claims: []Claim{action("head", "update")}, edit: set("unknown", "head", func(o *Observation) { n := false; o.WhollyUnknown = &n }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an unknown value that holds one":      {claims: []Claim{action("head", "update")}, edit: set("unknown", "head", func(o *Observation) { o.Value = json.RawMessage("null") }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an unknown value with a length":       {claims: []Claim{action("head", "update")}, edit: set("unknown", "head", func(o *Observation) { n := int64(1); o.Length = &n }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an unknown value unchanged":           {claims: []Claim{action("head", "update")}, edit: set("unknown", "head", func(o *Observation) { y := true; o.UnchangedVsPrior = &y }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a known value marked unknown":         {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { o.UnknownMask = json.RawMessage("true") }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a known value wholly unknown":         {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { y := true; o.WhollyUnknown = &y }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a known value with no mask":           {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { o.UnknownMask = nil }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a known value of another length":      {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { n := int64(2); o.Length = &n }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a known value from an unknown input":  {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { o.UnknownInputs = []string{"value"} }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"an empty map marked unknown":          {claims: []Claim{action("head", "update")}, edit: set("empty", "head", func(o *Observation) { o.UnknownMask = json.RawMessage("true") }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a base marked unknown":                {claims: []Claim{action("head", "update")}, edit: set("typical", "base", func(o *Observation) { o.UnknownMask = json.RawMessage("true") }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"a case under another id":              {claims: []Claim{action("head", "update")}, edit: set("typical", "head", func(o *Observation) { o.Case = "other" }), trigger: StateUnverifiable, claim: StateUnverifiable},
+		"cases out of order":                   {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) { h := l.Runs[0].Observations.Head; h[0], h[1] = h[1], h[0] }, trigger: StateUnverifiable, claim: StateUnverifiable},
 		"an extra case": {claims: []Claim{action("head", "update")}, edit: func(l *Ladder) {
 			o := l.Runs[0].Observations
 			e := o.Head[0]

@@ -135,7 +135,7 @@ func (c *classifier) onlyAdds(s spec) bool {
 			return false
 		}
 	}
-	return sweepable(v, b, h, s.h.expr) && !readsArgument(v[1], s.addr, s.attr)
+	return sweepable(v, b, h, s.h.expr) && !readsArgument(v[1], h, s.attr)
 }
 
 // sweepable reports an expression that yields a map(string), or the null of
@@ -247,12 +247,15 @@ func nameParts(e hclsyntax.Expression) ([]hclsyntax.Expression, bool) {
 }
 
 // readsArgument reports whether an expression of the module may read the
-// argument attr of the resource addr, or its <attr>_all: every reference to
-// the resource counts but one that reads another plain attribute of it, past
-// one index or splat at most. A depends_on of a managed resource only orders.
+// argument attr of the resource h, or its <attr>_all. Every reference to the
+// resource counts but res.x of a single instance, and res[<literal>].x,
+// res[count.index].x or res[each.key].x of a counted one, with x another
+// attribute: a splat, any other index or the whole resource can hand the
+// argument on out of sight. A depends_on of a managed resource only orders.
 // One of a data source or module defers its reads while the resource has a
 // pending change, so it counts.
-func readsArgument(v *view, addr, attr string) bool {
+func readsArgument(v *view, h *item, attr string) bool {
+	multi := h.block.Body.Attributes["count"] != nil || h.block.Body.Attributes["for_each"] != nil
 	safe := map[*hclsyntax.ScopeTraversalExpr]bool{}
 	for _, it := range v.items {
 		if it.kind != itemResource || it.block.Body.Attributes["depends_on"] == nil {
@@ -272,36 +275,31 @@ func readsArgument(v *view, addr, attr string) bool {
 		name := attrName(tr[0])
 		return name != "" && name != attr && name != attr+"_all"
 	}
-	// whole marks e as safe when it is the resource itself, of which the
-	// parent expression reads another attribute.
-	whole := func(e hclsyntax.Expression, read hcl.Traversal) {
-		if st, ok := e.(*hclsyntax.ScopeTraversalExpr); ok && len(facts.Unaliased(st.Traversal)) == 2 && other(read) {
-			safe[st] = true
-		}
-	}
 	found := false
 	for _, f := range v.files {
 		// A parent is visited before its children.
 		_ = hclsyntax.VisitAll(f.body, func(n hclsyntax.Node) hcl.Diagnostics {
 			switch e := n.(type) {
 			case *hclsyntax.RelativeTraversalExpr:
-				if ix, ok := e.Source.(*hclsyntax.IndexExpr); ok {
-					whole(ix.Collection, e.Traversal)
+				ix, ok := e.Source.(*hclsyntax.IndexExpr)
+				if !ok || !multi || !instanceKey(ix.Key) || !other(e.Traversal) {
+					return nil
 				}
-			case *hclsyntax.SplatExpr:
-				if each, ok := e.Each.(*hclsyntax.RelativeTraversalExpr); ok && each.Source == hclsyntax.Expression(e.Item) {
-					whole(e.Source, each.Traversal)
+				if st, ok := ix.Collection.(*hclsyntax.ScopeTraversalExpr); ok && len(facts.Unaliased(st.Traversal)) == 2 {
+					safe[st] = true
 				}
 			case *hclsyntax.ScopeTraversalExpr:
 				tr := facts.Unaliased(e.Traversal)
-				if safe[e] || len(tr) < 2 || tr.RootName()+"."+attrName(tr[1]) != addr {
+				if safe[e] || len(tr) < 2 || tr.RootName()+"."+attrName(tr[1]) != h.addr {
 					return nil
 				}
 				rest := tr[2:]
-				if len(rest) > 0 {
-					if _, ok := rest[0].(hcl.TraverseIndex); ok {
-						rest = rest[1:]
+				if multi && len(rest) > 0 {
+					if _, ok := rest[0].(hcl.TraverseIndex); !ok {
+						found = true // res.a may name an instance
+						return nil
 					}
+					rest = rest[1:]
 				}
 				found = found || !other(rest)
 			}
@@ -310,6 +308,18 @@ func readsArgument(v *view, addr, attr string) bool {
 	}
 	return found
 }
+
+// instanceKey reports exactly count.index or each.key.
+func instanceKey(e hclsyntax.Expression) bool {
+	st, ok := e.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(st.Traversal) != 2 {
+		return false
+	}
+	name := st.Traversal.RootName() + "." + attrName(st.Traversal[1])
+	return name == "count.index" || name == "each.key"
+}
+
+var sha256Pattern = regexp.MustCompile(`\A[0-9a-f]{64}\z`)
 
 // valueSweepRun returns the one L3 run that can decide a value sweep, or why there
 // is none: the record pins the version the target was measured with and no
@@ -345,9 +355,23 @@ func valueSweepRun(t Trigger, l *Ladder) (LadderRun, string) {
 		Library string `json:"library"`
 		Base    string `json:"base_tree_sha256"`
 		Head    string `json:"head_tree_sha256"`
+		Prior   string `json:"prior_sha256"`
+		Control *struct {
+			Case     string `json:"case"`
+			Action   string `json:"action"`
+			Baseline bool   `json:"baseline"`
+		} `json:"control"`
 	}
 	if json.Unmarshal(r.Observations.Fixture, &fx) != nil || fx.Library != typ+"/aws-"+target.version {
 		return LadderRun{}, "the L3 run names another fixture than the value sweep's"
+	}
+	if c := fx.Control; c == nil || c.Case != "control" || c.Action != "no-op" || !c.Baseline {
+		return LadderRun{}, "the L3 run's control is not the one plan with no change that matches the baseline"
+	}
+	for _, h := range []string{fx.Base, fx.Head, fx.Prior} {
+		if !sha256Pattern.MatchString(h) {
+			return LadderRun{}, "the L3 run lacks a hash of its trees or prior state"
+		}
 	}
 	if sum := sha256.Sum256([]byte("base:" + fx.Base + "\nhead:" + fx.Head + "\n")); hex.EncodeToString(sum[:]) != deref(r.FixtureSHA256) {
 		return LadderRun{}, "the L3 run's fixture hash is not that of its trees"
@@ -385,47 +409,73 @@ func decideValueSweep(t Trigger, l *Ladder) string {
 		return why
 	}
 	for i, c := range t.ValueSweep.Cases {
-		if !unset(r.Observations.Base[i]) {
+		in := c.Inputs["value"]
+		if !shows(r.Observations.Base[i], in, unsetShape) {
 			return "L3 case \"" + c.ID + "\" plans a change with no argument"
 		}
-		if !showsCase(r.Observations.Head[i], c.Inputs["value"]) {
+		if !shows(r.Observations.Head[i], in, shapeOf(in)) {
 			return "L3 case \"" + c.ID + "\" does not show the plan of its value"
 		}
 	}
 	return ""
 }
 
-// usable reports an observation of a plan that succeeded and hides nothing.
-func usable(o Observation) bool {
-	return !failed(o) && !o.Sensitive && !o.Redacted && o.Known != nil && o.Action != nil
+// sweepShape is the one observation accepted for a case.
+type sweepShape struct {
+	known  bool // else wholly unknown, with no value
+	value  json.RawMessage
+	length int64 // -1 for no length
+	action string
 }
 
-// unset reports the plan of no argument: no action, and the null of the prior
-// state kept.
-func unset(o Observation) bool {
-	return usable(o) && *o.Known && *o.Action == "no-op" && sameBool(o.UnchangedVsPrior, new(true)) && jsonEqual(o.Value, []byte("null"))
-}
+// unsetShape is the plan of no argument: nothing to do, the null kept.
+var unsetShape = sweepShape{known: true, value: json.RawMessage("null"), length: -1, action: "no-op"}
 
-// showsCase reports the plan one value of the sweep must have: an unknown
-// value updates and stays unknown, a value with an element set updates to
-// exactly that value, and one with none is the null of no argument.
-func showsCase(o Observation, in CaseInput) bool {
+// shapeOf is the plan a value of the sweep must have at the head, as the
+// pinned provider makes it: an unknown value, or a map with an unknown
+// element, updates to a wholly unknown one; a map with an element set updates
+// to exactly that map; a map with none is the null of no argument.
+func shapeOf(in CaseInput) sweepShape {
 	if in.Unknown || len(in.UnknownElements) > 0 {
-		return usable(o) && !*o.Known && *o.Action == "update" && slices.Equal(o.UnknownInputs, []string{"value"}) && o.UnchangedVsPrior == nil
-	}
-	if len(o.UnknownInputs) > 0 {
-		return false
+		return sweepShape{length: -1, action: "update"}
 	}
 	var els map[string]json.RawMessage
 	if json.Unmarshal(in.Value, &els) != nil {
-		return false
+		return sweepShape{} // no observation has its empty action
 	}
 	for _, v := range els {
 		if !jsonEqual(v, []byte("null")) {
-			return usable(o) && *o.Known && *o.Action == "update" && sameBool(o.UnchangedVsPrior, new(false)) && jsonEqual(o.Value, in.Value)
+			return sweepShape{known: true, value: in.Value, length: int64(len(els)), action: "update"}
 		}
 	}
-	return unset(o)
+	return unsetShape
+}
+
+// shows reports an observation of exactly the shape want for the case input
+// in, every field that says whether the value is known agreeing.
+func shows(o Observation, in CaseInput, want sweepShape) bool {
+	if failed(o) || o.Sensitive || o.Redacted || o.Known == nil || o.WhollyUnknown == nil || o.UnknownMask == nil || o.Action == nil {
+		return false
+	}
+	var inputs []string
+	if in.Unknown || len(in.UnknownElements) > 0 {
+		inputs = []string{"value"}
+	}
+	mask := "true"
+	if want.known {
+		mask = "false"
+	}
+	if *o.Known != want.known || *o.WhollyUnknown == want.known || !jsonEqual(o.UnknownMask, []byte(mask)) ||
+		*o.Action != want.action || !slices.Equal(o.UnknownInputs, inputs) {
+		return false
+	}
+	if (o.Length != nil) != (want.length >= 0) || o.Length != nil && *o.Length != want.length {
+		return false
+	}
+	if !want.known {
+		return o.Value == nil && o.UnchangedVsPrior == nil
+	}
+	return o.Value != nil && jsonEqual(o.Value, want.value) && sameBool(o.UnchangedVsPrior, new(want.action == "no-op"))
 }
 
 // evalSweptClaim decides a claim on a value sweep trigger. A contradiction in
