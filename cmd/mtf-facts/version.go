@@ -88,10 +88,13 @@ var behaviourFeatures = []string{
 	// for_each at the head with the inputs and references it reads
 	// (internal/behaviour TestResourceGate).
 	"behaviour.resource-gate",
-	// A changed variable or output description is inert only when the head's
-	// value is a constant string, which is all Terraform reads there
-	// (internal/behaviour TestDescriptionMustBeConstant).
-	"behaviour.constant-description",
+	// An inert report with no trigger is evidence that the change leaves the
+	// module as it was: a description that is not constant and a shape
+	// Terraform refuses are triggers, and a read through a link or a dynamic
+	// path that climbs reaches the files it may read
+	// (internal/behaviour TestDescriptionMustBeConstant, TestRefusedShapes,
+	// TestIndirectReads).
+	"behaviour.inert-evidence",
 	// The lint report carries in_repo_downgrade, the module areas whose
 	// listed candidates the in-repo profile downgrades to MEDIUM
 	// (internal/facts TestModuleCallersMonorepo, TestInRepoDowngradeConditions,

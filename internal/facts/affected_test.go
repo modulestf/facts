@@ -176,8 +176,13 @@ func TestAffectedReadSites(t *testing.T) {
 			change:   map[string]string{"modules/sub/README.md": "# changed\n"},
 			examples: []string{"caller examples/sub", "all examples/chain", "all examples/complete", "all examples/registry"},
 		},
-		"dynamic tail under another directory does not reach": {
+		"dynamic tail under another directory climbs to any file": {
 			hcl:      map[string]string{"modules/sub/main.tf": "locals {\n  y = file(\"${path.module}/files/${var.name}\")\n}\n"},
+			change:   map[string]string{"modules/sub/README.md": "# changed\n"},
+			examples: []string{"caller examples/sub", "all examples/chain", "all examples/complete", "all examples/registry"},
+		},
+		"dynamic tail with another extension does not reach": {
+			hcl:      map[string]string{"modules/sub/main.tf": "locals {\n  y = file(\"${path.module}/files/${var.name}.json\")\n}\n"},
 			change:   map[string]string{"modules/sub/README.md": "# changed\n"},
 			inert:    true,
 			examples: []string{"all examples/chain", "all examples/complete", "all examples/registry", "all examples/sub"},

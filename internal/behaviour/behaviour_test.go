@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modulestf/facts/internal/facts"
 )
@@ -463,11 +464,13 @@ func TestDescriptionMustBeConstant(t *testing.T) {
 		{"heredoc", `"a"`, "<<-EOT\n    b\n  EOT", true},
 		{"escaped template", `"a"`, `"$${var.x}"`, true},
 		{"number", `"a"`, `5`, true},
-		{"reference made constant", `"${var.x}"`, `"b"`, true},
+		{"reference made constant", `"${var.x}"`, `"b"`, false},
+		{"reference removed", `var.x`, "", false},
 		{"variable", `"a"`, `var.x`, false},
 		{"interpolation", `"a"`, `"b ${var.x}"`, false},
 		{"bare word", `"a"`, `b`, false},
 		{"function", `"a"`, `upper("b")`, false},
+		{"for directive", `"a"`, `"%{for i in [1]}b%{endfor}"`, false},
 		{"null", `"a"`, `null`, false},
 		{"list", `"a"`, `["b"]`, false},
 	}
@@ -484,11 +487,129 @@ func TestDescriptionMustBeConstant(t *testing.T) {
 				if r.Inert != c.inert {
 					t.Fatalf("inert %v, want %v: %s", r.Inert, c.inert, mustJSON(t, r))
 				}
-				if !c.inert && (len(r.Triggers) != 1 || r.Triggers[0].Category != b.cat || str(r.Triggers[0].Attribute) != "description") {
-					t.Errorf("want one %s trigger at description: %s", b.cat, mustJSON(t, r))
+				if c.inert {
+					return
+				}
+				if len(r.Triggers) != 1 || r.Triggers[0].Category != b.cat || str(r.Triggers[0].Attribute) != "description" ||
+					len(r.Triggers[0].Levels) != 0 || str(r.Triggers[0].Reason) != reasonDescription {
+					t.Fatalf("want one %s trigger at description with no level: %s", b.cat, mustJSON(t, r))
+				}
+				if ts := evalTrigger(r.Triggers[0], &Ladder{}, nil, nil, nil, false); ts.State != StateUnverifiable {
+					t.Errorf("claims-eval: %s (%s), want unverifiable", ts.State, ts.Reason)
 				}
 			})
 		}
+	}
+}
+
+// TestDescriptionNotEvaluated: a nested for directive takes time exponential
+// in its depth to evaluate, so a description is judged before any evaluation.
+func TestDescriptionNotEvaluated(t *testing.T) {
+	list := "[" + strings.Repeat("1,", 20) + "1]"
+	text := "x"
+	for range 12 {
+		text = "%{for i in " + list + "}" + text + "%{endfor}"
+	}
+	src := func(d string) map[string]string {
+		return map[string]string{"main.tf": "variable \"d\" {\n  description = \"" + d + "\"\n}\n"}
+	}
+	done := make(chan *Report, 1)
+	base, head := src("a"), src(text)
+	go func() { done <- runPair(t, base, head, "") }()
+	select {
+	case r := <-done:
+		if len(r.Triggers) != 1 {
+			t.Errorf("want one trigger: %s", mustJSON(t, r))
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the description was evaluated")
+	}
+}
+
+// TestNewBlockWithRefusedDescription: a new variable or output whose
+// description Terraform refuses has no level and follows no other trigger.
+func TestNewBlockWithRefusedDescription(t *testing.T) {
+	const res = "resource \"aws_s3_bucket\" \"b\" {\n  bucket = "
+	for name, c := range map[string]struct{ base, head string }{
+		"variable": {res + "\"a\"\n}\n", res + "var.n\n}\nvariable \"n\" {\n  description = var.x\n  default     = null\n}\n"},
+		"output":   {res + "\"a\"\n}\n", res + "\"a\"\n}\noutput \"n\" {\n  description = var.x\n  value       = 1\n}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := runPair(t, map[string]string{"main.tf": c.base}, map[string]string{"main.tf": c.head}, "")
+			for _, tr := range r.Triggers {
+				if a := str(tr.Address); a == "var.n" || a == "output.n" {
+					if len(tr.Levels) != 0 || tr.Follows != nil || str(tr.Reason) != reasonDescription {
+						t.Errorf("want no level and no follows: %s", mustJSON(t, r))
+					}
+					return
+				}
+			}
+			t.Errorf("no trigger for the new block: %s", mustJSON(t, r))
+		})
+	}
+}
+
+// TestRefusedShapes: a shape Terraform refuses and the comparison by block
+// would drop is a trigger, whichever revision holds it.
+func TestRefusedShapes(t *testing.T) {
+	const good = "variable \"d\" {\n  type = string\n}\nlocals {\n  a = 1\n}\nterraform {\n  required_providers {\n    aws = {\n      source = \"hashicorp/aws\"\n    }\n    random = {\n      source = \"hashicorp/random\"\n    }\n  }\n}\n" +
+		"resource \"aws_s3_bucket\" \"b\" {\n  x {\n    y = 1\n  }\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n"
+	for name, edit := range map[string][2]string{
+		"a root argument":                   {"locals {\n", "description = \"x\"\nlocals {\n"},
+		"a label on locals":                 {"locals {", "locals \"x\" {"},
+		"a block in locals":                 {"  a = 1\n", "  a = 1\n  b {}\n"},
+		"a label on terraform":              {"terraform {", "terraform \"x\" {"},
+		"a label on required_providers":     {"required_providers {", "required_providers \"x\" {"},
+		"a second required_providers block": {"    random = {", "  }\n  required_providers {\n    random = {"},
+		"a label on a nested block":         {"  x {", "  x \"l\" {"},
+		"a label on lifecycle":              {"lifecycle {", "lifecycle \"l\" {"},
+		"a second lifecycle block":          {"  lifecycle {", "  lifecycle {\n    prevent_destroy = true\n  }\n  lifecycle {"},
+	} {
+		bad := strings.Replace(good, edit[0], edit[1], 1)
+		if bad == good {
+			t.Fatalf("%s: the edit changed nothing", name)
+		}
+		for dir, pair := range map[string][2]string{"added": {good, bad}, "removed": {bad, good}} {
+			t.Run(name+"/"+dir, func(t *testing.T) {
+				if r := runPair(t, map[string]string{"main.tf": pair[0]}, map[string]string{"main.tf": pair[1]}, ""); r.Inert || len(r.Triggers) == 0 {
+					t.Errorf("want a trigger: %s", mustJSON(t, r))
+				}
+			})
+		}
+	}
+}
+
+// TestIndirectReads: a description edit is not inert when something may read
+// the file through a link or a dynamic path that climbs out of its static
+// text, and stays inert when no such path can end at the file.
+func TestIndirectReads(t *testing.T) {
+	const v = "variable \"p\" {\n  type = string\n}\n"
+	out := func(e string) string { return v + "output \"o\" {\n  value = " + e + "\n}\n" }
+	for name, c := range map[string]struct {
+		extra map[string]string // "->" marks a link
+		inert bool
+	}{
+		"a link to the file":              {map[string]string{"o.tf": out(`file("${path.module}/alias.txt")`), "alias.txt": "->variables.tf"}, false},
+		"through a linked directory":      {map[string]string{"o.tf": out(`file("${path.module}/up/variables.tf")`), "docs/x.txt": "", "up": "->."}, false},
+		"a link nothing reads":            {map[string]string{"o.tf": out(`file("${path.module}/x.txt")`), "x.txt": "", "alias.txt": "->variables.tf"}, true},
+		"a suffix that climbs":            {map[string]string{"o.tf": out(`file("${path.module}/docs/${var.p}")`), "docs/x.txt": ""}, false},
+		"a name part that climbs":         {map[string]string{"o.tf": out(`file("${path.module}/docs/a-${var.p}.tf")`), "docs/x.txt": ""}, false},
+		"a string a provider may read":    {map[string]string{"o.tf": out(`"docs/${var.p}"`), "docs/x.txt": ""}, false},
+		"a tail of another extension":     {map[string]string{"o.tf": out(`file("${path.module}/docs/${var.p}.json")`), "docs/x.json": ""}, true},
+		"an ARN":                          {map[string]string{"o.tf": out(`"arn:aws:iam::aws:policy/${var.p}"`), "docs/x.txt": ""}, true},
+		"a name with a prefix":            {map[string]string{"o.tf": out(`"queue-${var.p}"`), "docs/x.txt": ""}, true},
+		"a climbing template beside docs": {map[string]string{"o.tf": out(`templatefile("${path.module}/t/${var.p}.tpl", {})`), "t/x.tpl": "a"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tree := func(d string) map[string]string {
+				m := maps.Clone(c.extra)
+				m["variables.tf"] = "variable \"d\" {\n  description = \"" + d + "\"\n}\n"
+				return m
+			}
+			if r := runPairLinks(t, tree("a"), tree("b")); r.Inert != c.inert || r.Inert != (len(r.Triggers) == 0) {
+				t.Errorf("inert %v, want %v: %s", r.Inert, c.inert, mustJSON(t, r))
+			}
+		})
 	}
 }
 
