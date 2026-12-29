@@ -612,7 +612,7 @@ func TestEvaluateCoveredFailsClosed(t *testing.T) {
 		claim("C-1", PredPlanAction, `{"node":"T-005","revision":"head","action":"update"}`),
 		claim("C-2", PredExprUnknown, `{"node":"T-006","revision":"base"}`))
 	tr, cl := states(r)
-	want := map[string]string{"T-001": StateUnverifiable, "T-002": StateUnverifiable, "T-003": StateCovered,
+	want := map[string]string{"T-001": StateUnverifiable, "T-002": StateUnverifiable, "T-003": StateUnverifiable,
 		"T-004": StateCovered, "T-005": StateUnverifiable, "T-006": StateUnverifiable}
 	for id, s := range want {
 		if tr[id] != s {

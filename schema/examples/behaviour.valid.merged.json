@@ -205,7 +205,7 @@
         "L3",
         "L4"
       ],
-      "reason": "no provider schema was given, so ami may be Optional and Computed; a reference to local.ami has no input states, so the L1 sweep cannot stand in for it"
+      "reason": "the changed part of an expression is in a branch, or holds one, and a plan does not show which side ran; no provider schema was given, so ami may be Optional and Computed; a reference to local.ami has no input states, so the L1 sweep cannot stand in for it"
     }
   ],
   "capped": 0

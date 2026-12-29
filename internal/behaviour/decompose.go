@@ -457,6 +457,9 @@ func (d *decomposer) alone(it *item, kind string) {
 	case itemResource, itemData, itemModule:
 		s.cat = CatResourceAddRemove
 		s.rng = new(it.block.Range())
+		if kind == KindAdded {
+			s.reason = d.showsWhole(it.block)
+		}
 		if it.kind == itemResource && kind == KindAdded {
 			// Terraform refuses a block with both, so neither is the gate.
 			c, f := it.block.Body.Attributes["count"], it.block.Body.Attributes["for_each"]
@@ -729,6 +732,9 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 				s.h, s.headAbsent = nullFor(), true
 			}
 		}
+		if ctx != nil && !forced && slices.Contains(levelsOf[cat], LevelL4) {
+			s.reason = d.showsArg(bx, hx, len(prefix) > 0)
+		}
 		d.add(s)
 		s.levels = nil
 		switch {
@@ -818,8 +824,8 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 		}
 		n := len(d.out)
 		unshown := reasonBlock
-		if len(prefix) == 0 && planShowsBlock(bg, hg, k) {
-			unshown = ""
+		if len(prefix) == 0 && ctx != nil && planShowsBlock(bg, hg, k) {
+			unshown = d.showsBlock(bi.src, hi.src, first.base, first.head)
 		}
 		s := spec{addr: hi.addr, attr: attr, kind: kind, res: ctx}
 		s.file, s.line = hi.file, 0
