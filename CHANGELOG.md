@@ -1,3 +1,12 @@
+## [0.23.1](https://github.com/modulestf/facts/compare/v0.23.0...v0.23.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **behaviour:** Verify changes behind locals, in native tests and in example outputs ([#167](https://github.com/modulestf/facts/issues/167)) ([af986cc](https://github.com/modulestf/facts/commit/af986ccbe27a5f5bb5e088a176b2fd587db8fa04))
+
+
+
 # [0.23.0](https://github.com/modulestf/facts/compare/v0.22.2...v0.23.0) (2026-11-27)
 
 
