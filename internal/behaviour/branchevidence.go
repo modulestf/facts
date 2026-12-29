@@ -8,6 +8,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/modulestf/facts/internal/tffunc"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -23,23 +24,8 @@ const (
 // uncoveredReasons are the reasons no plan covers a trigger.
 var uncoveredReasons = []string{reasonBlock, reasonBranch, reasonBlockArg, reasonWhole}
 
-// eagerFuncs are the functions whose every argument decides the result and
-// is evaluated by each call. A function that picks among its arguments or
-// elements (try, coalesce, lookup, element, slice, min), reads a template or
-// a file, or is not known here, is not listed.
-var eagerFuncs = map[string]bool{
-	"abs": true, "base64decode": true, "base64encode": true, "base64sha256": true, "base64sha512": true, "basename": true,
-	"ceil": true, "chomp": true, "cidrhost": true, "cidrnetmask": true, "cidrsubnet": true,
-	"cidrsubnets": true, "compact": true, "concat": true, "distinct": true, "flatten": true,
-	"floor": true, "format": true, "formatlist": true, "indent": true, "join": true,
-	"jsondecode": true, "jsonencode": true, "keys": true, "length": true, "lower": true,
-	"md5": true, "merge": true, "parseint": true, "replace": true, "reverse": true,
-	"sha1": true, "sha256": true, "sha512": true, "sort": true, "split": true,
-	"strrev": true, "substr": true, "title": true, "tobool": true, "tolist": true,
-	"tomap": true, "tonumber": true, "toset": true, "tostring": true, "trim": true,
-	"trimprefix": true, "trimspace": true, "trimsuffix": true, "upper": true, "urlencode": true,
-	"values": true, "yamldecode": true, "yamlencode": true, "zipmap": true,
-}
+// eagerFuncs are the functions a plan shows every argument of.
+var eagerFuncs = tffunc.Eager()
 
 // showsArg returns why a planned value of an argument does not show its
 // change ran, or "". nested is set for an argument inside a block, which the
@@ -86,7 +72,7 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 			if dynamic && name == "for_each" && (bx == nil || eager(d.base, bx.expr)) && madeShown(d.head, hx.expr) {
 				continue
 			}
-			if why := d.showsArg(bx, hx, bb != nil && !(dynamic && name == "for_each")); why != "" {
+			if why := d.showsArg(bx, hx, bb != nil && (!dynamic || name != "for_each")); why != "" {
 				return why
 			}
 		}

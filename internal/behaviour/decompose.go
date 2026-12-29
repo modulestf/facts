@@ -922,7 +922,7 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 			d.add(s)
 		}
 	}
-	d.order(bi, hi, bb, hb, prefix, ctx)
+	d.order(hi, bb, hb, prefix, ctx)
 }
 
 // order emits a trigger for blocks of one type whose order across the group
@@ -930,7 +930,7 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 // dynamic block moved across a static one makes the elements of a list block
 // in another order, and provisioners run in the order they are written. A
 // block added or removed has a trigger of its own.
-func (d *decomposer) order(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string, ctx *resourceCtx) {
+func (d *decomposer) order(hi *item, bb, hb *hclsyntax.Body, prefix []string, ctx *resourceCtx) {
 	bo, besc := blockOrder(bb)
 	ho, hesc := blockOrder(hb)
 	for _, typ := range slices.Sorted(maps.Keys(ho)) {
