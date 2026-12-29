@@ -264,8 +264,9 @@ func TestInlineLocalsUnwalked(t *testing.T) {
 		return map[string]string{"main.tf": "locals {\n  n = 1\n}\noutput \"o\" {\n  value = " + v + "\n}\n",
 			"other.tf.json": `{"locals":{"n":2}}`}
 	}
-	if tr := onlyTrigger(t, runPair(t, mod(`[local.n]`), mod(`[1]`), "")); str(tr.BaseExpr) != "[local.n]" {
-		t.Errorf("base %s", str(tr.BaseExpr))
+	// The first trigger is for the bytes of main.tf: the JSON file may read them.
+	if r := runPair(t, mod(`[local.n]`), mod(`[1]`), ""); len(r.Triggers) != 2 || str(r.Triggers[1].BaseExpr) != "[local.n]" {
+		t.Errorf("triggers %v", categories(r))
 	}
 }
 
@@ -372,8 +373,7 @@ func sameLadder(tr Trigger) *Ladder {
 }
 
 // A sweep that shows no difference proves nothing about two texts that
-// differ once their locals are in place; two equal texts it verifies, and so
-// it does a text that reads no local, as before.
+// differ, with locals in place or none; two equal texts it verifies.
 func TestInlinedSameSweepNeverVerifies(t *testing.T) {
 	t.Parallel()
 	mod := func(typ, locals, v string) map[string]string {
@@ -390,7 +390,7 @@ func TestInlinedSameSweepNeverVerifies(t *testing.T) {
 		"a repeated suffix": {"string", "  a = trimsuffix(var.x, \".fifo\")\n", `"${local.a}-q"`, `"${trimsuffix(local.a, ".fifo")}-q"`, StateUnverifiable},
 		"a length limit":    {"string", "  a = 63\n", `substr(var.x, 0, local.a)`, `substr(var.x, 0, 80)`, StateUnverifiable},
 		"equal texts":       {"string", "  a = lower(var.x)\n", `[local.a]`, `[lower(var.x)]`, StateVerified},
-		"no local":          {"string", "", `[lower(var.x)]`, `[lower(var.x), 1]`, StateVerified},
+		"no local":          {"string", "", `[var.x]`, `[var.x, 1]`, StateUnverifiable},
 	} {
 		tr := onlyTrigger(t, runPair(t, mod(tc.typ, tc.locals, tc.base), mod(tc.typ, tc.locals, tc.head), ""))
 		if len(tr.Cases) == 0 {
@@ -441,8 +441,8 @@ func TestMergeKeepsInlined(t *testing.T) {
 	}
 }
 
-// A sweep that shows a difference is complete and lists it, so a finding can
-// explain it; an incomplete one keeps its own reason.
+// A sweep of a text with locals in place lists the difference it shows and is
+// never complete; one that misses a case keeps its own reason.
 func TestInlinedDifferenceListed(t *testing.T) {
 	t.Parallel()
 	mod := func(v string) map[string]string {
@@ -454,7 +454,7 @@ func TestInlinedDifferenceListed(t *testing.T) {
 	head[0].Value = raw(2)
 	l.Runs[0].Observations.Head = head
 	ts := evalTrigger(tr, l, nil, nil, nil, false)
-	if ts.State != StateUnverifiable || ts.Complete == nil || !*ts.Complete || len(ts.Outstanding) != 1 || ts.EvidenceDigest == "" {
+	if ts.State != StateUnverifiable || ts.Complete == nil || *ts.Complete || len(ts.Changes) != 1 || len(ts.Outstanding) != 1 || ts.EvidenceDigest == "" {
 		t.Errorf("state %+v", ts)
 	}
 	// Claims that state both sides of all it shows do not verify it.
@@ -465,16 +465,16 @@ func TestInlinedDifferenceListed(t *testing.T) {
 	claims := []Claim{{ClaimID: "C-1", PredicateType: PredExprEquals, Node: base.ID, Revision: "base", Inputs: known, Expected: raw(1)},
 		{ClaimID: "C-2", PredicateType: PredExprEquals, Node: base.ID, Revision: "head", Inputs: known, Expected: raw(2)}}
 	ev := Evaluate(&Report{Triggers: []Trigger{base}}, l, claims, nil)
-	if ts := ev.Triggers[0]; ts.State != StateUnverifiable || len(ts.Outstanding) != 0 || ts.Reason != reasonInlined || *ts.Complete {
+	if ts := ev.Triggers[0]; ts.State != StateUnverifiable || len(ts.Outstanding) != 0 || ts.Reason != reasonDiffers || *ts.Complete {
 		t.Errorf("explained: %+v, claims %+v", ts, ev.Claims)
 	}
-	base.Inlined = false
+	base.Inlined, base.BaseExpr, base.HeadExpr = false, new("var.x"), new("var.x")
 	if ts := Evaluate(&Report{Triggers: []Trigger{base}}, l, claims, nil).Triggers[0]; ts.State != StateVerified {
 		t.Errorf("not inlined: %s", ts.State)
 	}
 	l.Runs[0].TriggerID = tr.ID
 	l.Runs[0].Observations.Head = head[1:]
-	if ts := evalTrigger(tr, l, nil, nil, nil, false); ts.Reason == reasonInlined {
+	if ts := evalTrigger(tr, l, nil, nil, nil, false); ts.Reason == reasonDiffers {
 		t.Errorf("a missing case reads as no difference")
 	}
 }

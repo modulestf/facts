@@ -337,13 +337,13 @@ func TestAbsentClaimsAndSweep(t *testing.T) {
 	// The null case equal at both sides, the typical case differs.
 	l := ladder(t, sweepRun(id, "L1", nullCase+","+typBase, nullCase+","+typHead), noCoverage)
 	s := stateOf(evalWith(t, b, l))
-	if s.State != StateUnverifiable || s.Complete == nil || !*s.Complete || !slices.Equal(s.Outstanding, []string{id + "|L1|typical|value"}) {
+	if s.State != StateUnverifiable || s.Complete == nil || *s.Complete || !slices.Equal(s.Outstanding, []string{id + "|L1|typical|value"}) {
 		t.Errorf("unexplained: %+v", s)
 	}
-	// Claims at both sides explain it.
+	// Claims at both sides explain it, and do not verify the trigger.
 	head := claim("C-2", PredExprEquals, `{"node":"`+id+`","revision":"head","inputs":{"x":"a"},"expected":"a"}`)
 	s = stateOf(evalWith(t, b, l, base, head))
-	if s.State != StateVerified || len(s.Outstanding) != 0 {
+	if s.State != StateUnverifiable || len(s.Outstanding) != 0 || !s.Changes[0].Explained {
 		t.Errorf("explained: %+v", s)
 	}
 }

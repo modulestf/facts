@@ -43,10 +43,12 @@ func TestClassifierCasesBuild(t *testing.T) {
 	}
 	for ref, want := range refs {
 		r := classify(t, "locals {\n  x = ["+ref+"]\n}\n", "locals {\n  x = compact(["+ref+"])\n}\n")
-		if len(r.Triggers) != 1 {
-			t.Fatalf("%s: %d triggers", ref, len(r.Triggers))
+		// path.module also hands the directory on, so the file's bytes have a
+		// trigger of their own, which sorts first.
+		if n := len(r.Triggers); n != 1 && (ref != "path.module" || n != 2) {
+			t.Fatalf("%s: %d triggers", ref, n)
 		}
-		tr := r.Triggers[0]
+		tr := r.Triggers[len(r.Triggers)-1]
 		trig, err := json.Marshal(tr)
 		if err != nil {
 			t.Fatal(err)

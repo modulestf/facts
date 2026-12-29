@@ -274,3 +274,29 @@ func TestIAMPathText(t *testing.T) {
 		}
 	}
 }
+
+// TestReadSitesWholeDirectory checks that a string that names a whole
+// directory by itself is a read site, and that one an operator or function
+// keeps from being handed on is none.
+func TestReadSitesWholeDirectory(t *testing.T) {
+	t.Parallel()
+	for expr, want := range map[string]bool{
+		`"."`: true, `"./"`: true, `"./."`: true, `path.module`: true, `path.cwd`: true, `["${path.root}/"]`: true, `["${path.module}/."]`: true, `["."]`: true, `var.x == "" ? "." : var.x`: true,
+		`abspath(path.root)`: true, `join("/", [".", var.x])`: true, `format("%s", path.module)`: true, `replace(".", "a", "b")`: true,
+		`""`: false, `var.x == "."`: false, `"." != var.x`: false, `join(".", [var.x])`: false, `replace(var.x, "-", ".")`: false,
+		`split(".", var.x)`: false, `"${var.x}."`: false, `basename(path.cwd)`: false, `basename(path.module)`: true, `basename(path.root)`: true, `core::filesha256(var.x)`: true,
+		`["${path.module}"]`: true, `core::upper(var.x)`: false, `path.other`: false, `var.x`: false,
+	} {
+		tree, err := ReadTree(writeTree(t, map[string]string{"main.tf": "locals {\n  a = " + expr + "\n}\n"}), DefaultLimits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sites, complete, err := ReadSites(tree, DefaultLimits)
+		if err != nil || !complete {
+			t.Fatalf("%s: complete %v, %v", expr, complete, err)
+		}
+		if got := ReachedBy("README.md", sites, []string{"."}); got != want {
+			t.Errorf("%s: read site %v, want %v", expr, got, want)
+		}
+	}
+}

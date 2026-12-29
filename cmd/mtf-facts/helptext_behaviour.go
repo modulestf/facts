@@ -21,7 +21,9 @@ a path is one, except an IAM path that goes only to the path or path_prefix
 of aws_iam_* blocks no expression reads by path or path_prefix, and a string a function only looks for or
 removes, such as the "/" of replace(var.name, "/", "-"). A .tf file is inert
 when its change is only comments, layout, blocks moved between files of one
-directory, or a variable or output description that is a constant string at both. Every other change is
+directory, or a variable or output description that is a constant string at both;
+one a file function, a path or a whole directory names also has a trigger for
+its bytes. Every other change is
 decomposed into triggers, one per AST-level change with one category, and
 each trigger selects its levels: L1 offline expression evaluation, L3 curated
 provider fixtures, L4 the example plans, or compat for a version floor. A
@@ -72,8 +74,9 @@ observations about it and all agree, refuted when one contradicts it, and
 unverifiable otherwise; an unknown, sensitive or redacted value leaves a value
 claim unverifiable. A trigger is refuted when one of its claims is. A trigger
 that selects L1 or L3 is decided by the tool's own base and head sweep from
-runs with a valid control: verified when no case differs, or when verified
-claims state both sides of every difference exactly; each difference is
+runs with a valid control. The cases are samples, so it verifies only a change
+whose two expressions are the same, or a new local or output value: any other
+is unverifiable, whatever the sweep or the claims show. Each difference is
 listed in its changes, and the ones no verified claim explains in
 outstanding, with complete and an evidence_digest bound to their
 observations. A trigger that selects L4 is covered when its address

@@ -210,13 +210,20 @@ func nativeTest(p string) bool {
 	return path.Base(path.Dir(p)) == "tests" && strings.HasSuffix(p, ".tftest.hcl")
 }
 
-// readTF returns a trigger for each changed .tf file that has no other
-// trigger but whose bytes a read site may read, or every one of them when
-// the read-site scan is incomplete: its comments and layout are then data.
+// readTF returns a trigger for each changed .tf file whose bytes a read site
+// may read, or every one of them when the read-site scan is incomplete: its
+// comments and layout are then data. The file's other triggers decide what
+// its expressions evaluate to and say nothing of its bytes, so a file with
+// one still gets a trigger when a site takes its bytes (see takesBytes),
+// unless one that is never verified, for the whole file or with no level,
+// stands in for it.
 func readTF(changes []change, specs []spec, sc *scan) []spec {
-	has := map[string]bool{}
+	has, changed := map[string]bool{}, map[string]bool{}
 	for _, s := range specs {
-		has[s.file] = true
+		changed[s.file] = true
+		if s.noLevels || s.cat == CatUnclassified && s.addr == "" {
+			has[s.file] = true
+		}
 	}
 	var out []spec
 	for _, ch := range changes {
@@ -226,10 +233,16 @@ func readTF(changes []change, specs []spec, sc *scan) []spec {
 		s := spec{file: ch.path, cat: CatNonHCL, kind: ch.kind}
 		if !sc.complete {
 			s.reason = "the read-site scan is incomplete, so the file's bytes may be read as data"
-		} else if site, ok := sc.reachedBy(ch.path); ok {
-			s.reason = fmt.Sprintf("read by %s:%d", site.File, site.Line)
-		} else if ch.prev != "" {
-			if site, ok := sc.reachedBy(ch.prev); ok {
+		} else {
+			reads := sc.reachedBy
+			if changed[ch.path] || ch.prev != "" && changed[ch.prev] {
+				reads = func(p string) (facts.ReadSite, bool) { return sc.takesBytes(p, ch.kind == KindModified) }
+			}
+			site, ok := reads(ch.path)
+			if !ok && ch.prev != "" {
+				site, ok = reads(ch.prev)
+			}
+			if ok {
 				s.reason = fmt.Sprintf("read by %s:%d", site.File, site.Line)
 			}
 		}
@@ -559,7 +572,8 @@ func (c *classifier) inputs(v [2]*view, names []string) []Input {
 		if typ == "" && v[0] != nil {
 			typ = v[0].vars[name]
 		}
-		out = append(out, Input{Name: name, Type: cmp.Or(typ, "any"), Declaration: declaration(v, name)})
+		changed := v[0] != nil && v[1] != nil && v[0].vars[name] != "" && v[1].vars[name] != "" && v[0].vars[name] != v[1].vars[name]
+		out = append(out, Input{Name: name, Type: cmp.Or(typ, "any"), TypeChanged: changed, Declaration: declaration(v, name)})
 	}
 	return out
 }
