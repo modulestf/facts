@@ -433,6 +433,9 @@ func evalTrigger(t Trigger, l *Ladder, states []ClaimState, claims []Claim, veri
 	var why []string
 	sweepOK, done := true, ""
 	if slices.Contains(t.Levels, LevelL1) || slices.Contains(t.Levels, LevelL2) || slices.Contains(t.Levels, LevelL3) {
+		if passThrough(t) {
+			claims = nil // only a finding explains what callers who set the variable get
+		}
 		res := sweep(t, l, claims, verified)
 		ts.Changes = res.changes
 		ts.Outstanding = []string{}
@@ -447,6 +450,12 @@ func evalTrigger(t Trigger, l *Ladder, states []ClaimState, claims []Claim, veri
 		complete := res.complete
 		if t.Inlined && res.why == "" {
 			complete, res.why = false, reasonInlined
+		}
+		if passThrough(t) {
+			if len(res.changes) == 0 {
+				complete = false // a set variable must show: nothing was observed
+			}
+			res.why = cmp.Or(res.why, reasonPassThrough)
 		}
 		switch {
 		case len(ts.Outstanding) > maxOutstanding:

@@ -646,7 +646,7 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 			s.levels = []string{LevelL1, LevelL2}
 		}
 		// After the category: the null of an absent attribute changes no
-		// category and no level.
+		// category, and a level only for a null variable passed through.
 		// A side that writes the name in block syntax is not absent.
 		blocks := bx == nil && asBlock(bb, name) || hx == nil && asBlock(hb, name)
 		if (bx == nil) != (hx == nil) && bb != nil && hb != nil && !blocks && !slices.ContainsFunc(p, func(n string) bool { return noNullBase[n] }) &&
@@ -656,6 +656,9 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 			} else {
 				s.h, s.headAbsent = nullFor(), true
 			}
+		}
+		if s.baseAbsent && ctx.mode == itemResource && d.passesNullVar(ctx, p, hx) {
+			s.levels = []string{LevelL1}
 		}
 		d.add(s)
 		s.levels = nil

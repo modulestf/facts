@@ -162,7 +162,8 @@ type Trigger struct {
 	// Set only when the given schema, at each revision's provider source,
 	// marks the name a plain attribute, the provider requirement is the same
 	// at both revisions and neither writes the name as blocks; they never
-	// change the category or the levels.
+	// change the category, and the levels only for a variable passed
+	// through: see passThrough.
 	// Optional fields.
 	BaseAbsent bool `json:"base_absent,omitempty"`
 	HeadAbsent bool `json:"head_absent,omitempty"`

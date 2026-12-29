@@ -59,8 +59,8 @@ func noAbsent(t *testing.T, r *Report) {
 
 // TestAbsentIsNull: an attribute added to, or removed from, a resource the
 // schema of both revisions marks plain reads as null at the other side,
-// with the flag set after classification: the categories and levels are
-// those of the same change with no null side.
+// with the flag set after classification: the categories are those of the
+// same change with no null side.
 func TestAbsentIsNull(t *testing.T) {
 	sch := writeJSON(t, "schema.json", absentSchema)
 	base := map[string]string{"main.tf": varX + `resource "aws_thing" "t" {
@@ -90,7 +90,8 @@ func TestAbsentIsNull(t *testing.T) {
 			t.Errorf("removed %s: base %q head %q flags %v %v", tr.Category, str(tr.BaseExpr), str(tr.HeadExpr), tr.BaseAbsent, tr.HeadAbsent)
 		}
 	}
-	// Same categories and levels as the classification of the bare change.
+	// Same categories as the classification of the bare change, and the same
+	// levels but for the null variable passed through: see passesNullVar.
 	got := func(ts []Trigger) []string {
 		var out []string
 		for _, tr := range ts {
@@ -98,7 +99,7 @@ func TestAbsentIsNull(t *testing.T) {
 		}
 		return out
 	}
-	if want := []string{CatUnclassified + ":L4", CatUnknownPropagation + ":L1,L3"}; !slices.Equal(got(added), want) {
+	if want := []string{CatUnclassified + ":L1", CatUnknownPropagation + ":L1,L3"}; !slices.Equal(got(added), want) {
 		t.Errorf("added: want %v, got %v", want, got(added))
 	}
 	if want := []string{CatUnclassified + ":L4"}; !slices.Equal(got(removed), want) {
