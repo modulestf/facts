@@ -1,3 +1,12 @@
+## [0.23.3](https://github.com/modulestf/facts/compare/v0.23.2...v0.23.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **behaviour:** Do not cover a dynamic block a plan does not show was made ([#172](https://github.com/modulestf/facts/issues/172)) ([c57bd6b](https://github.com/modulestf/facts/commit/c57bd6b583c29c5cba8e1728e5ab240948ef58e7))
+
+
+
 ## [0.23.2](https://github.com/modulestf/facts/compare/v0.23.1...v0.23.2) (2026-12-29)
 
 
