@@ -77,8 +77,9 @@ func Pure() map[string]bool {
 	)
 }
 
-// Eager returns the built-in functions whose every argument decides the
-// result and is evaluated by each call. It names what is in, not what is
+// Eager returns the built-in functions that evaluate every argument on each
+// call and pick none of them as the result. The result can still hide an
+// argument, as merge does with a key a later one sets. It names what is in, not what is
 // left out: a function added to the table does not count until it is named
 // here. Left out are those that pick among their arguments or elements (try,
 // can, coalesce, coalescelist, lookup, element, one, slice, min, max, index)
