@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/modulestf/facts/internal/tffunc"
 )
@@ -993,7 +992,7 @@ func closedBlock(b *hclsyntax.Block) bool {
 	if b.Type != "variable" || !ok {
 		return closedBody(b.Body)
 	}
-	if _, _, diags := typeexpr.TypeConstraintWithDefaults(t.Expr); diags.HasErrors() {
+	if _, ok := TypeConstraint(t.Expr); !ok {
 		return false
 	}
 	rest := *b.Body

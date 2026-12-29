@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/zclconf/go-cty/cty"
 )
 
 // compatResRules is the compat_res rule family: the Check A rules about
@@ -98,16 +97,6 @@ func (e *resEvidence) candidate(rule, file string, line int, address string) Can
 func parseExprAt(x Expr) (hclsyntax.Expression, bool) {
 	e, diags := hclsyntax.ParseExpression([]byte(x.Text), x.Range.Filename, x.Range.Start)
 	return e, !diags.HasErrors()
-}
-
-// literalValue is the value of an expression that needs no variable or
-// function, or false when it has none or is not wholly known.
-func literalValue(e hclsyntax.Expression) (cty.Value, bool) {
-	v, diags := e.Value(nil)
-	if diags.HasErrors() || !v.IsWhollyKnown() {
-		return cty.NilVal, false
-	}
-	return v, true
 }
 
 func bodyAttr(b Body, name string) *Attribute {

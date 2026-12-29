@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modulestf/facts/internal/facts"
 )
@@ -37,6 +38,31 @@ func g2Lines(t *testing.T, src string, runner, downloaded bool) []string {
 		}
 	}
 	return g2
+}
+
+// A source the evaluator would take minutes for is a hit, at once.
+func TestStructuralSourceBounded(t *testing.T) {
+	const loop = "%{for i in [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}"
+	for name, src := range map[string]string{
+		"nested for directives": strings.Repeat(loop, 12) + "x" + strings.Repeat("%{endfor}", 12),
+		"a printed number":      "${1e300000000}",
+		"a printed product":     "${1e250*1e250}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The comment is the source the text read passes.
+			m := "module \"m\" {\n  # source = \"./mod\"\n  source = \"" + src + "\"\n}\n"
+			done := make(chan []string, 1)
+			go func() { done <- g2Lines(t, m, false, false) }()
+			select {
+			case got := <-done:
+				if !slices.Equal(got, []string{"G2 main.tf:1"}) {
+					t.Errorf("got %v", got)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("the source was evaluated")
+			}
+		})
+	}
 }
 
 func TestStructuralSource(t *testing.T) {

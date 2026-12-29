@@ -64,7 +64,7 @@ func collectKeys(mode string, e hclsyntax.Expression, set map[string]bool) bool 
 		}
 		return false
 	}
-	v, ok := literalValue(e)
+	v, ok := Constant(e)
 	if !ok || v.IsNull() {
 		return false
 	}
@@ -276,6 +276,16 @@ func otherKind(b, t *addrBlock) bool { return (b.kind == "module") != (t.kind ==
 // by Terraform's implicit move between no key and [0].
 func keyFits(k string, keys []string) bool { return slices.Contains(keys, k) || implicitKey(k, keys) }
 
+// movesInstance reports a moved block for one instance of the address.
+func (m addressMoves) movesInstance(addr string) bool {
+	for from := range m.from {
+		if strings.HasPrefix(from, addr+"[") {
+			return true
+		}
+	}
+	return false
+}
+
 // placed reports whether instance k of a base block has a place at the head:
 // a static moved block for that instance or for the whole address, whose
 // target block at the head has that key, or the same address at the head
@@ -283,8 +293,13 @@ func keyFits(k string, keys []string) bool { return slices.Contains(keys, k) || 
 // head lacks or declares twice, a module call the head lacks or declares
 // twice, a target of the other kind (a resource moved to a module call, or
 // a module call to a resource), a broken chain (see follow) and keys that
-// are not static leave it without one.
+// are not static leave it without one. With base keys that are not known, a
+// move of one instance leaves the whole address without one, wherever the rest
+// goes: that instance may be any of them.
 func (m addressMoves) placed(b *addrBlock, k string, bKeysOK bool) (ok bool, mv *Moved) {
+	if !bKeysOK && m.movesInstance(b.addr) {
+		return false, m.from[b.addr]
+	}
 	if to, mv, broken := m.follow(b.addr + k); k != "" && mv != nil {
 		t, key, _ := m.split(to)
 		if broken || t == nil || m.headDup[t.addr] || otherKind(b, t) {
@@ -372,6 +387,13 @@ func checkResourceAddressChanged(a *Area) Result {
 			movedTo[t.addr] = true
 		}
 	}
+	// The moves the change adds: one the base has was applied before it.
+	newMoves := addressMoves{from: maps.Clone(moves.from)}
+	for _, m := range a.Base.Moved {
+		if n := newMoves.from[m.FromAddr]; n != nil && n.ToAddr == m.ToAddr {
+			delete(newMoves.from, m.FromAddr)
+		}
+	}
 	removedBlock := map[string]*Removed{}
 	for i := range a.Head.Removed {
 		if r := &a.Head.Removed[i]; r.FromAddr != "" && removedBlock[r.FromAddr] == nil {
@@ -396,7 +418,7 @@ func checkResourceAddressChanged(a *Area) Result {
 		// An address declared twice at either revision has no one set of
 		// instances, so it is a candidate whatever the block order.
 		dup := baseDup[addr] || headDup[addr]
-		if !dup && h != nil && modeText(repetition(b.body)) == modeText(repetition(h.body)) {
+		if !dup && h != nil && !newMoves.movesInstance(addr) && modeText(repetition(b.body)) == modeText(repetition(h.body)) {
 			continue // the same address and the same repetition give the same instances
 		}
 		bKeys, bOK := instanceKeys(b.body)

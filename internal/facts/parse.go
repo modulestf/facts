@@ -400,7 +400,7 @@ func hasVariable(body *hclsyntax.Body) bool {
 // not by the lexer's count.
 func parseBody(name string, src []byte, lim Limits) (body *hclsyntax.Body, tokens hclsyntax.Tokens, err error) {
 	depth, prefix, bound, ok := scanLimits(src)
-	if !ok || bound > lim.MaxTokens || depth > lim.MaxDepth || prefix > lim.MaxPrefixOps {
+	if !ok || bound > lim.MaxTokens || depth > lim.MaxDepth || prefix > lim.MaxPrefixOps || mayHoldLongNumber(src) {
 		return parseSyntax(name, src, lim)
 	}
 	if err := lim.chargeTokens(bound); err != nil {
@@ -449,6 +449,9 @@ func checkLimits(tokens hclsyntax.Tokens, lim Limits) error {
 	}
 	if n := prefixRun(tokens); n > lim.MaxPrefixOps {
 		return limitError(fmt.Sprintf("%d consecutive unary operators over the limit %d", n, lim.MaxPrefixOps))
+	}
+	if holdsLongNumber(tokens) {
+		return limitError(fmt.Sprintf("a number over the limit of %d digits", maxNumberLen))
 	}
 	return nil
 }

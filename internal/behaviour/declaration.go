@@ -3,9 +3,9 @@ package behaviour
 import (
 	"strings"
 
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/modulestf/facts/internal/facts"
 	"github.com/modulestf/facts/internal/schema"
 )
 
@@ -27,7 +27,7 @@ func declaration(v [2]*view, name string) *Declaration {
 	attrs := it.block.Body.Attributes
 	if a := attrs["default"]; a != nil {
 		d.Default = DefaultOther
-		if val, ok := constant(a.Expr, it.src); ok {
+		if val, ok := facts.Constant(a.Expr); ok {
 			d.Default = DefaultLiteral
 			if val.IsNull() {
 				d.Default = DefaultNull
@@ -36,7 +36,7 @@ func declaration(v [2]*view, name string) *Declaration {
 	}
 	if a := attrs["nullable"]; a != nil {
 		d.Nullable = NullableOther
-		if val, ok := constant(a.Expr, it.src); ok && !val.IsNull() && val.Type() == cty.Bool {
+		if val, ok := facts.Constant(a.Expr); ok && !val.IsNull() && val.Type() == cty.Bool {
 			d.Nullable = NullableFalse
 			if val.True() {
 				d.Nullable = NullableTrue
@@ -44,21 +44,6 @@ func declaration(v [2]*view, name string) *Declaration {
 		}
 	}
 	return d
-}
-
-// constant evaluates an expression with no reference, function call, for
-// expression or splat, as Terraform reads a variable's default. It is
-// false for any other expression, or one that does not evaluate to a known
-// value.
-func constant(e hclsyntax.Expression, src []byte) (cty.Value, bool) {
-	if !isLiteral(&exprInfo{e, src}) {
-		return cty.NilVal, false
-	}
-	val, diags := e.Value(nil)
-	if diags.HasErrors() || !val.IsWhollyKnown() {
-		return cty.NilVal, false
-	}
-	return val, true
 }
 
 // schemaRequired looks up an argument or nested block path of a resource

@@ -379,8 +379,8 @@ func decodeQuoted(text string) (string, bool) {
 	if diags.HasErrors() {
 		return "", false
 	}
-	v, diags := e.Value(nil)
-	if diags.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
+	v, ok := Constant(e)
+	if !ok || v.IsNull() || v.Type() != cty.String {
 		return "", false
 	}
 	return v.AsString(), true
