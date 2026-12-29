@@ -1,3 +1,12 @@
+## [0.23.4](https://github.com/modulestf/facts/compare/v0.23.3...v0.23.4) (2026-12-29)
+
+
+### Bug Fixes
+
+* Bound the evaluation of expressions from the input tree ([#174](https://github.com/modulestf/facts/issues/174)) ([cfa68b1](https://github.com/modulestf/facts/commit/cfa68b184bddfdb4fbcfca785928b79a98b41a36))
+
+
+
 ## [0.23.3](https://github.com/modulestf/facts/compare/v0.23.2...v0.23.3) (2026-12-29)
 
 
