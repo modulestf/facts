@@ -556,7 +556,9 @@ func (s *siteScan) call(x *hclsyntax.FunctionCallExpr) {
 // that one of sites may read, or read through: the link stands for another
 // file. It keeps the first such site of a link only, so another module that
 // reads the same link is not recorded as a reader, and it sees no link outside
-// t, such as one in a sibling of the module under review.
+// t, such as one in a sibling of the module under review. A relative path is
+// resolved against the root of t and its examples only, so with a module root,
+// or in a submodule, a read by one misses a link inside the module too.
 func linkSites(t *Tree, sites []ReadSite, lim Limits) ([]ReadSite, error) {
 	roots := exampleRoots(t)
 	var out []ReadSite

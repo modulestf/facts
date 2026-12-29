@@ -338,7 +338,10 @@ A shell command, a dynamic path, a template that does not parse and a path
 that leaves the tree reach every file. A read of a symbolic link in the
 scanned tree makes the change not inert; only the first module that reads a
 link counts as its reader, and with --module-root a link outside the scanned
-directories is not seen. Letter case does not count.
+directories is not seen. A relative path is resolved against the scanned root
+and its examples only, so with --module-root, or in a submodule of <dir>, a
+read such as file("alias.txt") misses a link inside the module too. Letter
+case does not count.
 
 When the examples cannot be ranked, fallback says why and every example has
 reason all: unparsed when an HCL file cannot be parsed, dynamic-source when
