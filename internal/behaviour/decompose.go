@@ -86,6 +86,8 @@ type view struct {
 	// decomposed.
 	files    []viewFile
 	unwalked bool
+	// inlined holds the locals resolved so far: see localText.
+	inlined map[string]inlined
 }
 
 // viewFile is one parsed .tf file of a view.
@@ -101,7 +103,7 @@ type viewFile struct {
 // every file, so why is the first cause and limit the Limit* token only when
 // every cause it found is that one review tool limit.
 func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit string) {
-	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}}
+	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}, inlined: map[string]inlined{}}
 	if t == nil {
 		return v, "", ""
 	}
@@ -429,6 +431,11 @@ func (d *decomposer) alone(it *item, kind string) {
 		s.cat, s.attr, e = CatLocalsOutputs, "value", x(it.block.Body.Attributes["value"])
 		if a := it.block.Body.Attributes["value"]; a != nil {
 			s.rng = new(a.SrcRange)
+		}
+		if kind == KindAdded && d.c.sealedExample(path.Dir(it.file)) {
+			// It has no base to differ from and nothing outside reads it:
+			// the example's own plan evaluates it.
+			s.levels = []string{LevelL4}
 		}
 	case itemVariable:
 		s.cat = CatUnclassified

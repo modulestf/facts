@@ -22,7 +22,7 @@ const completeExample = "examples/complete"
 
 // examples.disabled-call-missing: the complete example has no call of the
 // module with `create = false`. A call named `disabled`, or one by any name
-// whose source is a path out of the example, is clean with the literal
+// whose source is the root module, is clean with the literal
 // false; any other shape, such as a create set from an expression, is a
 // candidate for the confirmer.
 // Every other example, and a complete example the change removes, is clean:
@@ -81,14 +81,14 @@ func (c *Candidate) addLine(revision string, t *Tree, file string, n int) {
 }
 
 // disabledCall returns the module call that stands for the disabled one: a
-// call with create = false whose source is a path out of the example, which
-// is the module under test; else the call named disabled, or nil. A registry
-// or git source is another module.
+// call with create = false whose source is the root module, the module under
+// test; else the call named disabled, or nil. A submodule, a sibling
+// directory and a registry or git source are other modules.
 func disabledCall(m *Module) *ModuleCall {
 	var named *ModuleCall
 	for i := range m.ModuleCalls {
 		c := &m.ModuleCalls[i]
-		if createIsFalse(c) && strings.HasPrefix(c.Source, "../") {
+		if createIsFalse(c) && strings.HasPrefix(c.Source, "../") && path.Join(completeExample, c.Source) == "." {
 			return c
 		}
 		if c.Name == "disabled" {

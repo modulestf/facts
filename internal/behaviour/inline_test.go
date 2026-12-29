@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modulestf/facts/internal/facts"
 )
@@ -101,15 +102,21 @@ func TestInlineLocalsText(t *testing.T) {
 		"parentheses on a conditional": {"  a = var.x ? 1 : 2\n", `local.a + 1`, `(var.x ? 1 : 2) + 1`},
 		"an attribute of an object":    {"  a = { b = var.x }\n", `local.a.b`, `({ b = var.x }).b`},
 		"a splat":                      {"  a = [var.x]\n", `local.a[*].b`, `([var.x])[*].b`},
-		"two references":               {"  a = var.x\n  b = 1\n", `[local.b, local.a, local.b]`, `[1, var.x, 1]`},
+		"two references":               {"  a = var.x\n  b = 1\n", `[local.b, local.a, local.b]`, `[(1), var.x, (1)]`},
 		"a resource reference":         {"  a = aws_x.y.id\n", `[local.a]`, `[aws_x.y.id]`},
-		"no local":                     {"", `var.x`, ""},
 		"a missing local":              {"", `local.a`, ""},
 		"all of local":                 {"  a = 1\n", `local`, ""},
 		"an index of local":            {"  a = 1\n", `local["a"]`, ""},
 		"a cycle":                      {"  a = local.b\n  b = local.a\n", `local.a`, ""},
-		"the longest chain":            {chain(6), `[local.c6]`, `[var.x]`},
-		"a chain too long":             {chain(8), `[local.c8]`, ""},
+		"a chain":                      {chain(8), `[local.c8]`, `[var.x]`},
+		"a cycle behind a local":       {"  a = local.b\n  b = local.c\n  c = local.b\n", `local.a`, ""},
+		"a number before an index":     {"  a = 1\n", `try(local.a.0, var.x)`, ""},
+		"a template with a local":      {"  a = \"app\"\n", `"${local.a}-${var.x}"`, `"${"app"}-${var.x}"`},
+		"a template of constants":      {"  a = \"app\"\n", `var.x == "${local.a}-prod"`, ""},
+		"a constant call":              {"  a = \"app\"\n", `coalesce(var.x, upper(local.a))`, ""},
+		"an empty string":              {"  a = \"\"\n", `coalesce(var.x, local.a)`, `coalesce(var.x, "")`},
+		"a call that reads a file":     {"  a = file(var.x)\n", `[local.a]`, ""},
+		"a constant beside literals":   {"  a = \"app\"\n", `["${local.a}-p", "x", var.x]`, ""},
 		"a heredoc":                    {"  a = <<-T\n    x\n  T\n", `[local.a]`, ""},
 		"a for expression":             {"  a = [1]\n", `[for var in local.a : var]`, ""},
 		"a for in the local":           {"  a = [for s in local.b : s]\n  b = []\n", `[local.a]`, ""},
@@ -175,6 +182,18 @@ func TestNativeTestFileInert(t *testing.T) {
 		"another hcl file": {base, with("tests/a.hcl", run, "locals {}\n"), false},
 		"read by the module": {with("tests/a.tftest.hcl", run, "locals {\n  a = file(\"${path.module}/tests/a.tftest.hcl\")\n}\n"),
 			with("tests/a.tftest.hcl", run+"# c\n", "locals {\n  a = file(\"${path.module}/tests/a.tftest.hcl\")\n}\n"), false},
+		"a dynamic read site": {with("tests/a.tftest.hcl", run, "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"),
+			with("tests/a.tftest.hcl", run+"# c\n", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), false},
+		"a template that is a name": {with("tests/a.tftest.hcl", run, "variable \"f\" {}\nlocals {\n  a = \"ex-${var.f}\"\n}\n"),
+			with("tests/a.tftest.hcl", run+"# c\n", "variable \"f\" {}\nlocals {\n  a = \"ex-${var.f}\"\n}\n"), true},
+		"a dynamic path from the root": {with("tests/a.tftest.hcl", run, "variable \"f\" {}\nlocals {\n  a = file(\"fixtures/${var.f}\")\n}\n"),
+			with("tests/a.tftest.hcl", run+"# c\n", "variable \"f\" {}\nlocals {\n  a = file(\"fixtures/${var.f}\")\n}\n"), false},
+		"a dynamic module path in a string": {with("tests/a.tftest.hcl", run, "variable \"f\" {}\nlocals {\n  a = \"${path.module}/fixtures/${var.f}\"\n}\n"),
+			with("tests/a.tftest.hcl", run+"# c\n", "variable \"f\" {}\nlocals {\n  a = \"${path.module}/fixtures/${var.f}\"\n}\n"), false},
+		"a document beside a dynamic site": {with("README.md", "a", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"),
+			with("README.md", "b", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), true},
+		"a fixed read site": {with("tests/a.tftest.hcl", run, "locals {\n  a = file(\"${path.module}/fixtures/a\")\n}\n"),
+			with("tests/a.tftest.hcl", run+"# c\n", "locals {\n  a = file(\"${path.module}/fixtures/a\")\n}\n"), true},
 	} {
 		if r := runPair(t, tc.base, tc.head, ""); r.Inert != tc.inert {
 			t.Errorf("%s: inert %v, want %v (%v)", name, r.Inert, tc.inert, categories(r))
@@ -198,5 +217,97 @@ func TestInlineLocalsNotBesideAbsent(t *testing.T) {
 		if !tr.HeadAbsent || str(tr.BaseExpr) != "local.a" {
 			t.Errorf("removed: absent %v base %s", tr.HeadAbsent, str(tr.BaseExpr))
 		}
+	}
+}
+
+// A map or template behind a local never hides the value it singles out: the
+// key is a case, and a computed comparison leaves the trigger unverifiable.
+func TestInlineLocalsSingledOut(t *testing.T) {
+	t.Parallel()
+	mod := func(v string) map[string]string {
+		return map[string]string{"main.tf": "variable \"env\" {\n  type = string\n}\nlocals {\n  p = \"app\"\n" +
+			"  a = { dev = 1, prod = 2 }\n  b = { dev = 1, prod = 3 }\n}\noutput \"o\" {\n  value = " + v + "\n}\n"}
+	}
+	tr := onlyTrigger(t, runPair(t, mod(`lookup(local.a, var.env, 1)`), mod(`lookup(local.b, var.env, 1)`), ""))
+	if !slices.ContainsFunc(tr.Cases, func(c Case) bool { return string(c.Inputs["env"].Value) == `"prod"` }) {
+		t.Errorf("no case for the key prod: %+v", tr.Cases)
+	}
+	tr = onlyTrigger(t, runPair(t, mod(`var.env == "${local.p}-prod" ? 2 : 1`), mod(`var.env == "${local.p}-prod" ? 3 : 1`), ""))
+	if len(tr.Cases) != 0 || tr.Limit != LimitNoInputStates {
+		t.Errorf("a computed comparison got %d cases, limit %q", len(tr.Cases), tr.Limit)
+	}
+	tr = onlyTrigger(t, runPair(t, mod(`var.env == "${"app"}-prod" ? 2 : 1`), mod(`var.env == "${"app"}-prod" ? 3 : 1`), ""))
+	if len(tr.Cases) != 0 {
+		t.Errorf("a constant template got %d cases", len(tr.Cases))
+	}
+}
+
+// A JSON or OpenTofu file may override a local, so the text is not read.
+func TestInlineLocalsUnwalked(t *testing.T) {
+	t.Parallel()
+	mod := func(v string) map[string]string {
+		return map[string]string{"main.tf": "locals {\n  n = 1\n}\noutput \"o\" {\n  value = " + v + "\n}\n",
+			"override.tf.json": `{"locals":{"n":2}}`}
+	}
+	if tr := onlyTrigger(t, runPair(t, mod(`[local.n]`), mod(`[1]`), "")); str(tr.BaseExpr) != "[local.n]" {
+		t.Errorf("base %s", str(tr.BaseExpr))
+	}
+}
+
+// Each local is resolved once, whatever the fan-out.
+func TestInlineLocalsFanOut(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	b.WriteString("locals {\n  c0 = var.x\n")
+	for i := 1; i <= 8; i++ {
+		b.WriteString("  c" + itoa(i) + " = [" + strings.Repeat("local.c"+itoa(i-1)+", ", 60) + "]\n")
+	}
+	b.WriteString("}\n")
+	mod := func(v string) map[string]string {
+		return map[string]string{"main.tf": varX + b.String() + "output \"o\" {\n  value = " + v + "\n}\n"}
+	}
+	start := time.Now()
+	runPair(t, mod("1"), mod("local.c8"), "")
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s", d)
+	}
+}
+
+// The iterator of a dynamic block may be named local, so a nested one keeps
+// its text.
+func TestInlineLocalsNotInNestedDynamic(t *testing.T) {
+	t.Parallel()
+	mod := func(v string) map[string]string {
+		return map[string]string{"main.tf": "locals {\n  value = []\n}\nresource \"a_b\" \"c\" {\n  dynamic \"origin\" {\n    iterator = local\n    for_each = [[1]]\n" +
+			"    content {\n      dynamic \"custom\" {\n        for_each = " + v + "\n        content {}\n      }\n    }\n  }\n}\n"}
+	}
+	if tr := onlyTrigger(t, runPair(t, mod("local.value"), mod("[]"), "")); str(tr.BaseExpr) != "local.value" {
+		t.Errorf("base %s", str(tr.BaseExpr))
+	}
+}
+
+// A side that reads no local stands beside the other's text with its locals
+// in place, so an equal value is seen as equal.
+func TestInlinePairOneSide(t *testing.T) {
+	t.Parallel()
+	mod := func(v string) map[string]string {
+		return map[string]string{"main.tf": varX + "locals {\n  a = var.x\n}\noutput \"o\" {\n  value = " + v + "\n}\n"}
+	}
+	for _, p := range [][2]string{{`[local.a]`, `[var.x]`}, {`[var.x]`, `[local.a]`}} {
+		if tr := onlyTrigger(t, runPair(t, mod(p[0]), mod(p[1]), "")); str(tr.BaseExpr) != "[var.x]" || str(tr.HeadExpr) != "[var.x]" {
+			t.Errorf("%s -> %s", str(tr.BaseExpr), str(tr.HeadExpr))
+		}
+	}
+}
+
+// The for_each of an outer dynamic block reads no iterator, so its locals
+// are put in place.
+func TestInlineLocalsForEachOnly(t *testing.T) {
+	t.Parallel()
+	mod := func(v string) map[string]string {
+		return map[string]string{"main.tf": varX + "locals {\n  a = var.x\n}\nresource \"a_b\" \"c\" {\n  dynamic \"r\" {\n    for_each = " + v + "\n    content {}\n  }\n}\n"}
+	}
+	if tr := onlyTrigger(t, runPair(t, mod("[local.a]"), mod("[local.a, 1]"), "")); !tr.ForEachOnly || str(tr.HeadExpr) != "[var.x, 1]" {
+		t.Errorf("for_each only %v, head %s", tr.ForEachOnly, str(tr.HeadExpr))
 	}
 }

@@ -3,6 +3,7 @@ package behaviour
 import (
 	"bytes"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/modulestf/facts/internal/facts"
@@ -25,20 +26,26 @@ func configLike(name string) bool {
 }
 
 // newExample reports whether dir is an example directory the change adds
-// that nothing else can call: it is under examples/, no entry at or under
-// it exists at the base, every change under it adds a file, and no
-// configuration file outside it, at either revision, holds its last path
-// segment in any letter case, or a \u or \U escape. Any link, submodule pointer or configuration file whose content
-// is not read, in either tree, keeps the triggers, and so does any doubt.
+// that nothing else can call: it is sealed, no entry at or under it exists at
+// the base, and every change under it adds a file.
 func (c *classifier) newExample(dir string, changes []change) bool {
-	if !strings.HasPrefix(dir, "examples/") {
-		return false
-	}
 	under := func(p string) bool { return strings.HasPrefix(p, dir+"/") }
 	for _, ch := range changes {
 		if under(ch.path) && ch.kind != KindAdded {
 			return false
 		}
+	}
+	return !slices.ContainsFunc(c.base.Paths, under) && c.sealedExample(dir)
+}
+
+// sealedExample reports an example directory nothing else can call: it is
+// under examples/, and no configuration file outside it, at either revision,
+// holds its last path segment in any letter case, or a \u or \U escape that
+// could spell it. Any link, submodule pointer or configuration file whose
+// content is not read, in either tree, is a no, and so is any doubt.
+func (c *classifier) sealedExample(dir string) bool {
+	if !strings.HasPrefix(dir, "examples/") {
+		return false
 	}
 	name := bytes.ToLower([]byte(path.Base(dir)))
 	for _, t := range []*facts.Tree{c.base, c.head} {
@@ -47,17 +54,12 @@ func (c *classifier) newExample(dir string, changes []change) bool {
 		}
 		for _, p := range t.Paths {
 			e := t.Entries[p]
-			if t == c.base && under(p) {
-				return false
-			}
 			if e.Kind == facts.KindSymlink {
 				return false
 			}
-			if under(p) || !configLike(path.Base(p)) {
+			if strings.HasPrefix(p, dir+"/") || !configLike(path.Base(p)) {
 				continue
 			}
-			// A name in any letter case, or text with a \u or \U escape
-			// that could spell it, keeps the triggers.
 			if e.Data == nil || bytes.Contains(bytes.ToLower(e.Data), name) || bytes.Contains(e.Data, []byte(`\u`)) || bytes.Contains(e.Data, []byte(`\U`)) {
 				return false
 			}

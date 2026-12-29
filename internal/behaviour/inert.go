@@ -2,6 +2,7 @@ package behaviour
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -49,6 +50,16 @@ func (s *scan) reachedBy(p string) (facts.ReadSite, bool) {
 		}
 	}
 	return facts.ReadSite{}, false
+}
+
+// dynamic reports a read function, a read attribute or a string built on
+// path.module whose path has a part known only at plan, which may climb out
+// of its static prefix. Any other template is a string like a name or an
+// ARN; a read function that takes one by reference reaches every file.
+func (s *scan) dynamic() bool {
+	return slices.ContainsFunc(s.sites, func(r facts.ReadSite) bool {
+		return !r.Exact && (r.Kind != "path" || r.Anchor == facts.AnchorModule)
+	})
 }
 
 // templatePart is one part of a template: literal text, or a path.module,

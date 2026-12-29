@@ -36,6 +36,9 @@ func TestDisabledCallShapes(t *testing.T) {
 		"other name":          {map[string]string{"main.tf": "module \"this_disabled\" {\n  create = false\n}\n"}, "candidate"},
 		"other name, module":  {map[string]string{"main.tf": call + "module \"disabled_sqs\" {\n  source = \"../..\"\n  create = false\n}\n"}, "clean"},
 		"other name, vendor":  {map[string]string{"main.tf": call + "module \"vpc\" {\n  source = \"terraform-aws-modules/vpc/aws\"\n  create = false\n}\n"}, "candidate"},
+		"other name, sub":     {map[string]string{"main.tf": call + "module \"sub_off\" {\n  source = \"../../modules/sub\"\n  create = false\n}\n"}, "candidate"},
+		"other name, sibling": {map[string]string{"main.tf": call + "module \"helper\" {\n  source = \"../helper\"\n  create = false\n}\n"}, "candidate"},
+		"other name, bare":    {map[string]string{"main.tf": call + "module \"x\" {\n  source = \"a/../../..\"\n  create = false\n}\n"}, "candidate"},
 		"create on a sibling": {map[string]string{"main.tf": "module \"this\" {\n  create = false\n}\nmodule \"disabled\" {}\n"}, "candidate"},
 		"parse error":         {map[string]string{"main.tf": "module \"disabled\" {\n"}, "not_evaluated"},
 	} {

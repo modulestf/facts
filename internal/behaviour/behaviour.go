@@ -138,8 +138,12 @@ func (c *classifier) fileChange(ch change, sc *scan) (spec, bool) {
 		if !reached && ch.prev != "" {
 			site, reached = sc.reachedBy(ch.prev)
 		}
-		if !reached {
+		if !reached && !(nativeTest(ch.path) && sc.dynamic()) {
 			return spec{}, false
+		}
+		if !reached {
+			s.reason = "a read site with a dynamic path may reach the test file"
+			return s, true
 		}
 		s.reason = fmt.Sprintf("read by %s:%d", site.File, site.Line)
 	}
@@ -433,8 +437,9 @@ func (c *classifier) trigger(s spec) Trigger {
 	v := c.views[path.Dir(s.file)]
 	// The L1 sweep evaluates the expression by itself, so its locals are put
 	// in place. Every level gets the same text: triggers of one change merge
-	// by it. An added or removed argument keeps its text as written.
-	if !s.baseAbsent && !s.headAbsent {
+	// by it. An added or removed argument keeps its text as written, and so
+	// does a nested dynamic block, whose iterator may be named local.
+	if !s.baseAbsent && !s.headAbsent && (s.cat != CatDynamic || s.forEachOnly) {
 		s.b, s.h = inlinePair(v, s.b, s.h)
 	}
 	var okB, okH bool

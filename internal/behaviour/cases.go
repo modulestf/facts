@@ -225,9 +225,9 @@ var comparisons = []*hclsyntax.Operation{hclsyntax.OpEqual, hclsyntax.OpNotEqual
 	hclsyntax.OpLessThanOrEqual, hclsyntax.OpGreaterThan, hclsyntax.OpGreaterThanOrEqual}
 
 // computedConstant returns why the sweep cannot cover an expression that
-// compares an input with an input-free function call, such as
-// var.cidr == lower("EVIL"): the value it singles out is computed, so no
-// literal state reaches it.
+// compares an input with a value built from a constant call or template, such as
+// var.cidr == lower("EVIL") or var.env == "${"app"}-prod": the value it
+// singles out is computed, so no literal state reaches it.
 func computedConstant(xs ...*exprInfo) string {
 	why := ""
 	for _, x := range xs {
@@ -240,7 +240,7 @@ func computedConstant(xs ...*exprInfo) string {
 				return nil
 			}
 			for _, sides := range [][2]hclsyntax.Expression{{op.LHS, op.RHS}, {op.RHS, op.LHS}} {
-				if len(sides[0].Variables()) > 0 && len(sides[1].Variables()) == 0 && callsFunction(sides[1]) {
+				if len(sides[0].Variables()) > 0 && holdsComputedConstant(sides[1]) {
 					why = "an input is compared with a computed constant, which no case of the sweep reaches"
 				}
 			}
@@ -250,17 +250,6 @@ func computedConstant(xs ...*exprInfo) string {
 	return why
 }
 
-func callsFunction(e hclsyntax.Expression) bool {
-	found := false
-	_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics {
-		if _, ok := n.(*hclsyntax.FunctionCallExpr); ok {
-			found = true
-		}
-		return nil
-	})
-	return found
-}
-
 // literalSet holds the distinct literals of the expressions, by kind.
 type literalSet struct {
 	strings []string
@@ -268,7 +257,8 @@ type literalSet struct {
 	bools   []bool
 }
 
-// literals collects the string, number and bool literals of expressions.
+// literals collects the string, number and bool literals of expressions, the
+// bare names of object keys among them: a lookup singles a key out.
 func literals(xs ...*exprInfo) (literalSet, string) {
 	var ls literalSet
 	strs, nums := map[string]bool{}, map[string]bool{}
@@ -277,6 +267,12 @@ func literals(xs ...*exprInfo) (literalSet, string) {
 			continue
 		}
 		_ = hclsyntax.VisitAll(x.expr, func(n hclsyntax.Node) hcl.Diagnostics {
+			if k, ok := n.(*hclsyntax.ObjectConsKeyExpr); ok {
+				if name, static := staticKey(k); static {
+					strs[name] = true
+				}
+				return nil
+			}
 			lit, ok := n.(*hclsyntax.LiteralValueExpr)
 			if !ok || lit.Val.IsNull() || !lit.Val.IsKnown() {
 				return nil
