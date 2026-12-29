@@ -1,7 +1,6 @@
 package facts
 
 import (
-	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -48,7 +47,8 @@ func holdsLongNumber(tokens hclsyntax.Tokens) bool {
 				return true // it does not fit an int
 			}
 		}
-		return len(digits)+max(n, -n) > maxNumberLen || n == math.MinInt
+		left := maxNumberLen - len(digits) // compared, not added: n may be the largest int
+		return n > left || n < -left
 	})
 }
 

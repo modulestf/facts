@@ -145,6 +145,7 @@ func TestLongNumberRefused(t *testing.T) {
 	for src, want := range map[string]bool{
 		"a = 1e300000000\n": true, "a = x[1e300000000]\n": true, "a = 1E+300\n": true, "a = 1e-300\n": true, "a = 1.e300\n": true,
 		"a = \"${1e300000000}\"\n": true, "a = 1e99999999999999999999\n": true, "a = 1e-9223372036854775808\n": true,
+		"a = 0e9223372036854775807\n": true, "a = 0e-9223372036854775807\n": true, "a = " + strings.Repeat("9", 301) + "e0\n": true,
 		"a = " + strings.Repeat("9", 301) + "\n": true, "a = " + strings.Repeat("9", 250) + "e99\n": true, "a = 0." + strings.Repeat("0", 299) + "\n": true,
 		"a = 1e299\n": false, "a = 1e-299\n": false, "a = " + strings.Repeat("9", 300) + "\n": false, "a = " + strings.Repeat("9", 201) + "e99\n": false,
 		"a = \"12e45678\" # 1e300000000\n": false, "a = \"" + strings.Repeat("9", 400) + "\"\n": false, "a = x1e300\n": false,
