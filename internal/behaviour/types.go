@@ -190,6 +190,10 @@ type Trigger struct {
 	// trigger, a resource with neither argument or both, or a trigger merged
 	// with another. An optional field.
 	Gate *Gate `json:"gate,omitempty"`
+	// ValueSweep is set on an argument the change adds to a curated target
+	// (ValueSweepType): L3 plans its values, L4 still covers the
+	// argument itself. An optional field.
+	ValueSweep *ValueSweep `json:"value_sweep,omitempty"`
 
 	// sids are the specs this trigger stands for, and followSIDs the specs
 	// it follows, until the report numbers the triggers.

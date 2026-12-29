@@ -88,6 +88,11 @@ var behaviourFeatures = []string{
 	// for_each at the head with the inputs and references it reads
 	// (internal/behaviour TestResourceGate).
 	"behaviour.resource-gate",
+	// An argument the change adds to a curated target selects L3 next to L4
+	// and carries value_sweep, the value cases L3 plans in place of the
+	// argument's expression
+	// (internal/behaviour TestValueSweepSelection).
+	"behaviour.value-sweep",
 	// The lint report carries in_repo_downgrade, the module areas whose
 	// listed candidates the in-repo profile downgrades to MEDIUM
 	// (internal/facts TestModuleCallersMonorepo, TestInRepoDowngradeConditions,

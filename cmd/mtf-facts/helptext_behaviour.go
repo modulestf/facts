@@ -35,7 +35,9 @@ head_absent, only when the given schema, at each revision's provider source,
 marks it a plain attribute that is not write-only, the provider requirement
 is the same at both revisions, and neither writes it as blocks. With
 --schema, a resource or data source argument or block trigger also carries
-schema_required: required, not_required or unknown at that path.
+schema_required: required, not_required or unknown at that path. An argument
+added to a curated target (aws_iam_policy.tags) also selects L3 and carries
+value_sweep, the values L3 plans in place of its expression.
 
 Each referenced input, and a trigger at var.<name>, carries the variable's
 declaration at the head: added, default (null, literal, other or none) and
@@ -78,7 +80,9 @@ listed in its changes, and the ones no verified claim explains in
 outstanding, with complete and an evidence_digest bound to their
 observations. A trigger that selects L4 is covered when its address
 and changed attribute are in a planned example and no claim of it is
-unverifiable. A merged trigger that selects both needs both. A trigger
+unverifiable. A merged trigger that selects both needs both. A trigger with
+value_sweep needs its L3 runs to plan nothing but in-place updates, which also
+decide a plan-action claim, and its plan coverage. A trigger
 with follows is verified or covered only when every trigger it follows is,
 covered when one of them is; a dangling id or a cycle leaves it
 unverifiable. An inert

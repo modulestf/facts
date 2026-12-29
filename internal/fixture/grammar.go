@@ -59,6 +59,7 @@ type curatedResource struct {
 
 var curated = map[string]curatedResource{
 	"aws_db_instance": {service: "rds"},
+	"aws_iam_policy":  {service: "iam"},
 	"aws_rds_cluster": {service: "rds"},
 }
 

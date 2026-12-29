@@ -93,3 +93,17 @@ func reason(p *string) string {
 	}
 	return strings.TrimSpace(*p)
 }
+
+// Every curated fixture type but those of the value sweeps is listed here, so
+// a type the classifier sweeps is one the checker takes at L3.
+func TestValueSweepTypesAreCurated(t *testing.T) {
+	t.Parallel()
+	for typ := range curated {
+		if _, ok := behaviour.ValueSweepType(typ, "tags"); ok != (typ == "aws_iam_policy") {
+			t.Errorf("%s: value sweep of tags is %v", typ, ok)
+		}
+	}
+	if _, ok := curated["aws_iam_policy"]; !ok {
+		t.Error("aws_iam_policy is no curated fixture type")
+	}
+}

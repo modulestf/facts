@@ -112,7 +112,7 @@
           "reason": {"type": ["string", "null"]},
           "for_each_only": {"type": "boolean", "description": "A dynamic-block-change whose for_each alone changed, routed to L1 on that for_each."},
           "inlined": {"type": "boolean", "description": "Locals were put in place in base_expr or head_expr and the two then differ. claims-eval never verifies such a trigger from the sweep alone."},
-          "base_absent": {"type": "boolean", "description": "A provider attribute the change adds: base_expr is the null Terraform reads for the absent argument. Changes no category or level. Never with head_absent."},
+          "base_absent": {"type": "boolean", "description": "A provider attribute the change adds: base_expr is the null Terraform reads for the absent argument. Changes no category, and a level only with value_sweep. Never with head_absent."},
           "head_absent": {"type": "boolean", "description": "A provider attribute the change removes: head_expr is the null Terraform reads for the absent argument. Changes no category or level."},
           "follows": {
             "description": "A trigger whose state follows other triggers': an added optional variable follows every trigger whose source holds a read of it, and a generated wrapper line that passes it through follows its trigger. It selects no level. Empty for a variable nothing reads. claims-eval makes it verified or covered only when every trigger it follows is.",
@@ -124,6 +124,16 @@
           "schema_required": {
             "description": "With --schema, for an argument or nested block of a resource or data source: whether the schema, at the head's provider source, requires it at that path (a required attribute at any block depth, or a block type with min_items above 0). A dynamic segment stands for the block it generates. unknown when the schema lacks the provider, the type or the path.",
             "enum": ["required", "not_required", "unknown"]
+          },
+          "value_sweep": {
+            "description": "On an argument the change adds to a curated target (aws_iam_policy.tags), when nothing else in the change can reach the resource's plan and nothing in the module reads the argument: L3 plans each case's value as the argument, against a prior state without it, in place of the argument's own expression. claims-eval decides a plan-action claim, and the L3 part of the trigger, from the actions observed.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "cases"],
+            "properties": {
+              "type": {"type": "string", "minLength": 1, "description": "The type constraint of the argument."},
+              "cases": {"$ref": "#/properties/triggers/items/properties/cases"}
+            }
           },
           "gate": {
             "description": "On a resource-added-or-removed trigger of a managed resource the change adds: its count or for_each at the head, the one argument that decides whether an instance is made. Absent when the resource has neither or both, or the trigger was merged with another.",
