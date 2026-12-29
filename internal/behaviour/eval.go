@@ -336,6 +336,10 @@ func Evaluate(b *Report, l *Ladder, claims []Claim, discarded []Discarded) *Eval
 	return r
 }
 
+// reasonInlined is the reason of a trigger with locals put in place whose
+// sweep leaves no difference unexplained.
+const reasonInlined = "the sweep of a text with its locals in place can miss a difference, so it never verifies the change by itself"
+
 // followEval decides the followers once every other trigger is decided.
 type followEval struct {
 	byID     map[string]Trigger
@@ -441,6 +445,9 @@ func evalTrigger(t Trigger, l *Ladder, states []ClaimState, claims []Claim, veri
 		}
 		slices.Sort(ts.Outstanding)
 		complete := res.complete
+		if t.Inlined && res.why == "" {
+			complete, res.why = false, reasonInlined
+		}
 		switch {
 		case len(ts.Outstanding) > maxOutstanding:
 			// Too many to list for a finding to explain: incomplete, with no
@@ -517,9 +524,15 @@ func covered(t Trigger, l *Ladder) (ok bool, why string, arg bool) {
 	}
 	addr := *t.Address
 	dir := path.Dir(t.File)
+	// The classifier gives L4 to an output the change adds to an example
+	// nothing else calls. A plan lists no output, but it evaluated this one.
+	addedOutput := t.ChangeKind == KindAdded && strings.HasPrefix(addr, "output.")
 	for _, e := range l.Coverage.Examples {
 		if !slices.Contains(plannedClasses, e.Head) {
 			continue
+		}
+		if addedOutput && e.Dir == dir {
+			return true, "the plan of " + e.Dir + " evaluated the output it adds", false
 		}
 		for _, a := range e.Addresses {
 			if !addressMatch(a, addr, dir, e) {

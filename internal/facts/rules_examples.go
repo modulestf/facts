@@ -20,10 +20,11 @@ var examplesRules = []Rule{
 // completeExample is the one example the disabled call belongs in.
 const completeExample = "examples/complete"
 
-// examples.disabled-call-missing: the complete example has no
-// `module "disabled"` call with `create = false`. Only that exact call, with
-// the literal false, is clean; any other shape, such as a call by another
-// name or a create set from an expression, is a candidate for the confirmer.
+// examples.disabled-call-missing: the complete example has no call of the
+// module with `create = false`. A call named `disabled`, or one by any name
+// whose source is the root module, is clean with the literal
+// false; any other shape, such as a create set from an expression, is a
+// candidate for the confirmer.
 // Every other example, and a complete example the change removes, is clean:
 // the rule asks nothing of them. The candidate is on the call when there is
 // one, and otherwise on main.tf with no line. Its evidence is the call's
@@ -79,14 +80,22 @@ func (c *Candidate) addLine(revision string, t *Tree, file string, n int) {
 	c.Evidence.SourceLines = append(c.Evidence.SourceLines, SourceLine{Revision: revision, File: file, Line: n, Text: text})
 }
 
-// disabledCall returns the first module call named disabled, or nil.
+// disabledCall returns the module call that stands for the disabled one: a
+// call with create = false whose source is the root module, the module under
+// test; else the call named disabled, or nil. A submodule, a sibling
+// directory and a registry or git source are other modules.
 func disabledCall(m *Module) *ModuleCall {
+	var named *ModuleCall
 	for i := range m.ModuleCalls {
-		if m.ModuleCalls[i].Name == "disabled" {
-			return &m.ModuleCalls[i]
+		c := &m.ModuleCalls[i]
+		if createIsFalse(c) && strings.HasPrefix(c.Source, "../") && path.Join(completeExample, c.Source) == "." {
+			return c
+		}
+		if c.Name == "disabled" {
+			named = c
 		}
 	}
-	return nil
+	return named
 }
 
 // createIsFalse reports whether a call sets create to the literal false.

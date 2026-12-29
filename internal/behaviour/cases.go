@@ -79,7 +79,7 @@ func (c *classifier) cases(t Trigger, dir string, xs ...*exprInfo) ([]Case, stri
 	if why := computedConstant(xs...); why != "" {
 		return []Case{}, why
 	}
-	lits, why := literals(xs...)
+	lits, why := literals(t.Inlined, xs...)
 	if why != "" {
 		return []Case{}, why
 	}
@@ -225,13 +225,14 @@ var comparisons = []*hclsyntax.Operation{hclsyntax.OpEqual, hclsyntax.OpNotEqual
 	hclsyntax.OpLessThanOrEqual, hclsyntax.OpGreaterThan, hclsyntax.OpGreaterThanOrEqual}
 
 // computedConstant returns why the sweep cannot cover an expression that
-// compares an input with an input-free function call, such as
-// var.cidr == lower("EVIL"): the value it singles out is computed, so no
-// literal state reaches it.
+// compares an input with a value built from a constant call or template, such as
+// var.cidr == lower("EVIL") or var.env == "${"app"}-prod": the value it
+// singles out is computed, so no literal state reaches it.
 func computedConstant(xs ...*exprInfo) string {
 	why := ""
 	for _, x := range xs {
-		if x == nil {
+		// One walk clears most texts, before the sides of each comparison.
+		if x == nil || !holdsComputedConstant(x.expr) && !callsFunction(x.expr) {
 			continue
 		}
 		_ = hclsyntax.VisitAll(x.expr, func(n hclsyntax.Node) hcl.Diagnostics {
@@ -240,7 +241,7 @@ func computedConstant(xs ...*exprInfo) string {
 				return nil
 			}
 			for _, sides := range [][2]hclsyntax.Expression{{op.LHS, op.RHS}, {op.RHS, op.LHS}} {
-				if len(sides[0].Variables()) > 0 && len(sides[1].Variables()) == 0 && callsFunction(sides[1]) {
+				if len(sides[0].Variables()) > 0 && (holdsComputedConstant(sides[1]) || len(sides[1].Variables()) == 0 && callsFunction(sides[1])) {
 					why = "an input is compared with a computed constant, which no case of the sweep reaches"
 				}
 			}
@@ -268,8 +269,11 @@ type literalSet struct {
 	bools   []bool
 }
 
-// literals collects the string, number and bool literals of expressions.
-func literals(xs ...*exprInfo) (literalSet, string) {
+// literals collects the string, number and bool literals of expressions, and
+// with keys the names of object keys, which a lookup singles out. Only a text
+// with locals in place takes them: more states can push a sweep past its cap
+// to fewer combinations, and such a text never verifies by a silent sweep.
+func literals(keys bool, xs ...*exprInfo) (literalSet, string) {
 	var ls literalSet
 	strs, nums := map[string]bool{}, map[string]bool{}
 	for _, x := range xs {
@@ -277,6 +281,12 @@ func literals(xs ...*exprInfo) (literalSet, string) {
 			continue
 		}
 		_ = hclsyntax.VisitAll(x.expr, func(n hclsyntax.Node) hcl.Diagnostics {
+			if k, ok := n.(*hclsyntax.ObjectConsKeyExpr); ok && keys {
+				if name, static := staticKey(k); static {
+					strs[name] = true
+				}
+				return nil
+			}
 			lit, ok := n.(*hclsyntax.LiteralValueExpr)
 			if !ok || lit.Val.IsNull() || !lit.Val.IsKnown() {
 				return nil
@@ -343,7 +353,9 @@ func literalStates(ty cty.Type, ls literalSet, have []caseState, wrap func(any) 
 //     with the rest typical;
 //  3. for a strict trigger, nothing: no cases and a reason;
 //  4. with no order states, every combination of the states;
-//  5. one typical case and one case per other state of each input, order
+//  5. every combination of the known states, and one case per other state of
+//     each input, order states included, with the rest typical;
+//  6. one typical case and one case per other state of each input, order
 //     states included.
 func sweepCases(inputs []caseInput, strict bool) ([]Case, string) {
 	if len(inputs) == 0 {
@@ -368,6 +380,9 @@ func sweepCases(inputs []caseInput, strict bool) ([]Case, string) {
 	// that drops them could not show a reorder or a dedupe.
 	if extras == 0 && productSize(inputs) <= maxSweepCases {
 		return productCases(inputs), ""
+	}
+	if cases := knownProduct(inputs, extras); cases != nil {
+		return cases, ""
 	}
 	oneAtATime := 1
 	for _, in := range full {
@@ -398,6 +413,33 @@ func sweepCases(inputs []caseInput, strict bool) ([]Case, string) {
 		}
 	}
 	return out, ""
+}
+
+// knownProduct is every combination of the known states of the inputs, then
+// one case per unknown, null and order state with the rest typical, or nil
+// when that is over the cap or an input has no known state.
+func knownProduct(inputs []caseInput, extras int) []Case {
+	known := make([]caseInput, len(inputs))
+	rest := make([]caseInput, len(inputs))
+	n := extras
+	for i, in := range inputs {
+		known[i], rest[i] = caseInput{name: in.name}, caseInput{name: in.name, states: in.states[:1], extra: slices.Clone(in.extra)}
+		for _, st := range in.states {
+			if st.in.Value != nil && len(st.in.UnknownElements) == 0 {
+				known[i].states = append(known[i].states, st)
+			} else {
+				rest[i].extra = append(rest[i].extra, st)
+				n++
+			}
+		}
+		if len(known[i].states) == 0 || known[i].states[0].label != in.states[0].label {
+			return nil
+		}
+	}
+	if productSize(known)+n > maxSweepCases {
+		return nil
+	}
+	return append(productCases(known), orderCases(rest)...)
 }
 
 // productSize is the number of combinations, capped past maxSweepCases.

@@ -2,6 +2,7 @@ package behaviour
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -49,6 +50,16 @@ func (s *scan) reachedBy(p string) (facts.ReadSite, bool) {
 		}
 	}
 	return facts.ReadSite{}, false
+}
+
+// readsNoFile reports trees in which no read function or attribute and no
+// string built on path.module is there, whatever its path, and every site is
+// known. A path rule is not enough here: a dynamic part may climb, fileset
+// expands a wildcard, and a link stands for another file.
+func (s *scan) readsNoFile() bool {
+	return s.complete && !slices.ContainsFunc(s.sites, func(r facts.ReadSite) bool {
+		return r.Kind != "path" || r.Anchor == facts.AnchorModule
+	})
 }
 
 // templatePart is one part of a template: literal text, or a path.module,

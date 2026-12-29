@@ -86,6 +86,8 @@ type view struct {
 	// decomposed.
 	files    []viewFile
 	unwalked bool
+	// inlined holds the locals resolved so far: see localText.
+	inlined map[string]inlined
 }
 
 // viewFile is one parsed .tf file of a view.
@@ -101,7 +103,7 @@ type viewFile struct {
 // every file, so why is the first cause and limit the Limit* token only when
 // every cause it found is that one review tool limit.
 func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit string) {
-	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}}
+	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}, inlined: map[string]inlined{}}
 	if t == nil {
 		return v, "", ""
 	}
@@ -430,6 +432,12 @@ func (d *decomposer) alone(it *item, kind string) {
 		if a := it.block.Body.Attributes["value"]; a != nil {
 			s.rng = new(a.SrcRange)
 		}
+		if kind == KindAdded && d.c.addedOutputCovered(it.file) {
+			// It has no base to differ from, and nothing calls the example or
+			// reads the file:
+			// the example's own plan evaluates it.
+			s.levels = []string{LevelL4}
+		}
 	case itemVariable:
 		s.cat = CatUnclassified
 		if kind == KindAdded {
@@ -664,6 +672,13 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 				d.add(s)
 			}
 		case hx == nil || !isLiteral(bx) || !isLiteral(hx):
+			// The same expression once each revision's locals are in place
+			// is known or unknown alike.
+			if bx != nil && hx != nil {
+				if ib, ih, _ := inlinePair([2]*view{d.base, d.head}, bx, hx); ib.key() == ih.key() {
+					break
+				}
+			}
 			if emit, why := d.c.optionalComputed(ctx, p); emit {
 				s.cat, s.reason = CatUnknownPropagation, why
 				d.add(s)

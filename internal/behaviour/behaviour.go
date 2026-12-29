@@ -1,11 +1,13 @@
 package behaviour
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -30,6 +32,10 @@ type classifier struct {
 	schema     *schema.Set
 	lim        facts.Limits
 	views      map[string][2]*view // dir -> base and head view
+	sites      *scan
+	unreadable bool            // no tree reads a file or holds a link
+	outputs    map[string]bool // file -> addedOutputCovered
+	renamed    map[string]bool // head path of a renamed entry
 }
 
 // change is one changed tree entry.
@@ -58,7 +64,7 @@ func Run(o Options) (*Report, error) {
 	} else if base, _, err = facts.ReadDiffBase(head, o.Diff, o.Limits); err != nil {
 		return nil, err
 	}
-	c := &classifier{head: head, base: base, lim: o.Limits, views: map[string][2]*view{}}
+	c := &classifier{head: head, base: base, lim: o.Limits, views: map[string][2]*view{}, outputs: map[string]bool{}, renamed: map[string]bool{}}
 	if o.Schema != "" {
 		o.Limits.Stats.Phase("schema")
 		if c.schema, err = schema.Load("", []string{o.Schema}, o.Limits.Deadline); err != nil {
@@ -74,6 +80,10 @@ func (c *classifier) run() (*Report, error) {
 	sc, err := scanReadSites([]*facts.Tree{c.base, c.head}, c.lim)
 	if err != nil {
 		return nil, err
+	}
+	c.sites, c.unreadable = sc, sc.readsNoFile() && !hasLinks(c.base, c.head) && !namesFileRead(c.base, c.head)
+	for _, ch := range changes {
+		c.renamed[ch.path] = ch.prev != ""
 	}
 	var specs []spec
 	inert := map[string]bool{}
@@ -124,12 +134,13 @@ func (c *classifier) fileChange(ch change, sc *scan) (spec, bool) {
 	docKind := func(e *facts.Entry) bool {
 		return e == nil || e.Kind != facts.KindSymlink && e.Kind != facts.KindSpecial
 	}
+	inertPath := func(p string) bool { return facts.InertDocPath(p) || nativeTest(p) }
 	switch {
 	case path.Base(ch.path) == ".terraform.lock.hcl":
 		s.reason = "the dependency lock file pins provider versions"
-	case !facts.InertDocPath(ch.path) || ch.prev != "" && !facts.InertDocPath(ch.prev):
+	case !inertPath(ch.path) || ch.prev != "" && !inertPath(ch.prev):
 	case !docKind(ch.h) || !docKind(ch.b):
-		s.reason = "a documentation path that is not a regular file"
+		s.reason = "a documentation or test path that is not a regular file"
 	case !sc.complete:
 		s.reason = "the read-site scan is incomplete: a .tf file does not parse, a configuration file is JSON or OpenTofu, or the tree has too many read sites"
 	default:
@@ -138,11 +149,65 @@ func (c *classifier) fileChange(ch change, sc *scan) (spec, bool) {
 			site, reached = sc.reachedBy(ch.prev)
 		}
 		if !reached {
-			return spec{}, false
+			s.reason = "the tree reads files or holds a link, so something may read the test file"
+			return s, (nativeTest(ch.path) || nativeTest(ch.prev)) && !c.unreadable
 		}
 		s.reason = fmt.Sprintf("read by %s:%d", site.File, site.Line)
 	}
 	return s, true
+}
+
+// hasLinks reports a symbolic link in either tree: a read of it by its own
+// path may be a read of any file.
+func hasLinks(trees ...*facts.Tree) bool {
+	return slices.ContainsFunc(trees, func(t *facts.Tree) bool {
+		return slices.ContainsFunc(t.Paths, func(p string) bool { return t.Entries[p].Kind == facts.KindSymlink })
+	})
+}
+
+// fileRead is a call of a built-in function that reads files, in any
+// namespace, or a directory of the configuration, which a caller may hand
+// whole to something that reads it.
+var fileRead = regexp.MustCompile(`file[a-z0-9]*\s*[(/#]|path\s*\.\s*(?:module|root|cwd)`)
+
+// exampleName is how the examples of a module family name themselves: the
+// last segment of the directory, which reads nothing.
+var exampleName = []byte("basename(path.cwd)")
+
+// namesFileRead reports a configuration file in either tree whose text, a
+// comment included, holds a fileRead, or one whose content is not read.
+func namesFileRead(trees ...*facts.Tree) bool {
+	return slices.ContainsFunc(trees, func(t *facts.Tree) bool {
+		return slices.ContainsFunc(t.Paths, func(p string) bool {
+			if !configLike(path.Base(p)) {
+				return false
+			}
+			data := t.Entries[p].Data
+			return data == nil || fileRead.Match(bytes.ReplaceAll(data, exampleName, nil))
+		})
+	})
+}
+
+// addedOutputCovered reports that the plan of its own example is the evidence
+// for an output the change adds to file: nothing else calls the example, no
+// tree reads a file, and no string names the file, which is not renamed.
+func (c *classifier) addedOutputCovered(file string) bool {
+	covered, done := c.outputs[file]
+	dir := path.Dir(file)
+	nested := func(p string) bool { return strings.HasPrefix(path.Dir(p), dir+"/") && configLike(path.Base(p)) }
+	if !done {
+		_, named := c.sites.reachedBy(file)
+		covered = c.unreadable && !named && !c.renamed[file] && c.sealedExample(dir) &&
+			!slices.ContainsFunc(c.base.Paths, nested) && !slices.ContainsFunc(c.head.Paths, nested)
+		c.outputs[file] = covered
+	}
+	return covered
+}
+
+// nativeTest reports a native test file in a tests directory. Only
+// terraform test reads it, so it changes nothing for a caller of the module.
+func nativeTest(p string) bool {
+	return path.Base(path.Dir(p)) == "tests" && strings.HasSuffix(p, ".tftest.hcl")
 }
 
 // readTF returns a trigger for each changed .tf file that has no other
@@ -423,6 +488,14 @@ func (c *classifier) trigger(s spec) Trigger {
 	}
 	reason := s.reason
 	t.Limit = s.limit
+	v := c.views[path.Dir(s.file)]
+	// The L1 sweep evaluates the expression by itself, so its locals are put
+	// in place. Every level gets the same text: triggers of one change merge
+	// by it. An added or removed argument keeps its text as written, and so
+	// does a nested dynamic block, whose iterator may be named local.
+	if !s.baseAbsent && !s.headAbsent && (s.cat != CatDynamic || s.forEachOnly) {
+		s.b, s.h, t.Inlined = inlinePair(v, s.b, s.h)
+	}
 	var okB, okH bool
 	t.BaseExpr, okB = capped(s.b)
 	t.HeadExpr, okH = capped(s.h)
@@ -431,7 +504,6 @@ func (c *classifier) trigger(s spec) Trigger {
 		rb, rh = nil, nil
 	}
 	inputs, ctx := refs(rb, rh)
-	v := c.views[path.Dir(s.file)]
 	t.ReferencedInputs = c.inputs(v, inputs)
 	if s.gate != nil {
 		gin, gctx := refs(s.gate.expr)

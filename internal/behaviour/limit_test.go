@@ -52,7 +52,7 @@ func TestLimitParser(t *testing.T) {
 func TestLimitNoInputStates(t *testing.T) {
 	t.Parallel()
 	out := func(v string) map[string]string {
-		return map[string]string{"main.tf": "locals {\n  p = \"aws\"\n}\noutput \"o\" {\n  value = \"${local.p}-" + v + "\"\n}\n"}
+		return map[string]string{"main.tf": "module \"m\" {\n  source = \"./m\"\n}\noutput \"o\" {\n  value = \"${module.m.p}-" + v + "\"\n}\n"}
 	}
 	tr := onlyTrigger(t, runPair(t, out("a"), out("b"), ""))
 	if tr.Limit != LimitNoInputStates || len(tr.Cases) != 0 {
