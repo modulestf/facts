@@ -210,7 +210,7 @@ func literalBool(e hclsyntax.Expression, want bool) bool {
 func invariantDefault(e hclsyntax.Expression, src []byte) (cty.Value, bool) {
 	switch x := e.(type) {
 	case *hclsyntax.LiteralValueExpr:
-		return x.Val, x.Val.IsKnown()
+		return facts.Constant(x)
 	case *hclsyntax.TupleConsExpr:
 		return cty.EmptyTupleVal, len(x.Exprs) == 0
 	case *hclsyntax.ObjectConsExpr:

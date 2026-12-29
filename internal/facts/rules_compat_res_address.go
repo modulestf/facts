@@ -276,6 +276,16 @@ func otherKind(b, t *addrBlock) bool { return (b.kind == "module") != (t.kind ==
 // by Terraform's implicit move between no key and [0].
 func keyFits(k string, keys []string) bool { return slices.Contains(keys, k) || implicitKey(k, keys) }
 
+// movesInstance reports a moved block for one instance of the address.
+func (m addressMoves) movesInstance(addr string) bool {
+	for from := range m.from {
+		if strings.HasPrefix(from, addr+"[") {
+			return true
+		}
+	}
+	return false
+}
+
 // placed reports whether instance k of a base block has a place at the head:
 // a static moved block for that instance or for the whole address, whose
 // target block at the head has that key, or the same address at the head
@@ -321,7 +331,9 @@ func (m addressMoves) placed(b *addrBlock, k string, bKeysOK bool) (ok bool, mv 
 			keys, kok := instanceKeys(t.body)
 			return bKeysOK && k == "" && kok && keyFits(key, keys), mv
 		case !bKeysOK:
-			return modeText(repetition(b.body)) == modeText(repetition(t.body)), mv
+			// The same repetition gives the same instances, but which of them
+			// a move of one instance takes elsewhere is not known.
+			return !m.movesInstance(b.addr) && modeText(repetition(b.body)) == modeText(repetition(t.body)), mv
 		}
 		keys, kok := instanceKeys(t.body)
 		return kok && keyFits(k, keys), mv

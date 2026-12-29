@@ -229,7 +229,7 @@ func parseTemplate(name string, src []byte, lim Limits) (expr hclsyntax.Expressi
 	if diags.HasErrors() {
 		return nil, errors.New("parse error")
 	}
-	if len(tokens) > lim.MaxTokens || nestingDepth(tokens) > lim.MaxDepth || prefixRun(tokens) > lim.MaxPrefixOps {
+	if len(tokens) > lim.MaxTokens || nestingDepth(tokens) > lim.MaxDepth || prefixRun(tokens) > lim.MaxPrefixOps || holdsHugeNumber(tokens) {
 		return nil, errors.New("over a parser limit")
 	}
 	if err := lim.chargeTokens(len(tokens)); err != nil {

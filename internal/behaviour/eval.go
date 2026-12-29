@@ -802,11 +802,16 @@ func canonical(raw json.RawMessage) (any, error) {
 	return canon(v), nil
 }
 
+// maxCanonBits bounds the binary exponent of a number canon rewrites.
+const maxCanonBits = 1 << 14
+
 func canon(v any) any {
 	switch x := v.(type) {
 	case json.Number:
-		// big.Float keeps a huge exponent cheap, where big.Rat would expand it.
-		if f, ok := new(big.Float).SetPrec(256).SetString(x.String()); ok {
+		// big.Float keeps a huge exponent cheap, where big.Rat would expand it,
+		// but its text costs work in the exponent: past maxCanonBits a number
+		// keeps the text it has, so two spellings of one compare as different.
+		if f, ok := new(big.Float).SetPrec(256).SetString(x.String()); ok && max(f.MantExp(nil), -f.MantExp(nil)) <= maxCanonBits {
 			return number(f.Text('g', 70))
 		}
 		return number(x.String())

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modulestf/facts/internal/facts"
 )
@@ -1062,5 +1063,27 @@ func TestOnlyL2HasAReason(t *testing.T) {
 	b.Triggers[0].Cases = nil
 	if s := evalWith(t, b, ladder(t, "", noCoverage)).Triggers[0]; s.State != StateUnverifiable || s.Reason == "" {
 		t.Errorf("no cases: %+v", s)
+	}
+}
+
+// TestCanonicalHugeNumber: a number of a ladder record is not printed in full.
+func TestCanonicalHugeNumber(t *testing.T) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, s := range []string{"1e300000000", "1e-300000000", "[1e300000000]"} {
+			if _, err := canonical([]byte(s)); err != nil {
+				t.Errorf("%s: %v", s, err)
+			}
+		}
+		a, _ := canonical([]byte("1.0"))
+		if b, _ := canonical([]byte("1e0")); a != b {
+			t.Errorf("1.0 is %v and 1e0 is %v", a, b)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the number was printed")
 	}
 }
