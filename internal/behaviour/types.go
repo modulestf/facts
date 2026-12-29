@@ -167,8 +167,8 @@ type Trigger struct {
 	BaseAbsent bool `json:"base_absent,omitempty"`
 	HeadAbsent bool `json:"head_absent,omitempty"`
 	// Inlined marks a trigger whose expressions have locals put in place and
-	// then differ. A sweep that shows no difference between them never
-	// verifies it: the states come from the literals of the text, and what a
+	// then differ. The sweep never verifies it by itself, even when
+	// verified claims explain every difference it shows: the states come from the literals of the text, and what a
 	// local holds can single out a value they do not reach. An optional field.
 	Inlined bool `json:"inlined,omitempty"`
 	// Follows marks a trigger whose state follows other triggers': an added

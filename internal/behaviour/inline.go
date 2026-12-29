@@ -46,29 +46,46 @@ func inlineLocals(v *view, x *exprInfo) (*exprInfo, bool) {
 
 // holdsComputedConstant reports a part of e that reads nothing and is no
 // plain literal, tuple or object of them, such as "${"app"}-prod" once a
-// local is in place.
+// local is in place. One walk decides every part.
 func holdsComputedConstant(e hclsyntax.Expression) bool {
-	found := false
-	_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics {
-		x, ok := n.(hclsyntax.Expression)
-		if !ok || len(x.Variables()) > 0 {
-			return nil
-		}
+	w := &constantWalker{reads: []bool{false}}
+	_ = hclsyntax.Walk(e, w)
+	return w.found
+}
+
+// constantWalker holds, for each open node, whether a part of it seen so far
+// reads something.
+type constantWalker struct {
+	reads []bool
+	found bool
+}
+
+func (w *constantWalker) Enter(n hclsyntax.Node) hcl.Diagnostics {
+	reads := false
+	switch n.(type) {
+	case *hclsyntax.ScopeTraversalExpr, *hclsyntax.AnonSymbolExpr:
+		reads = true
+	}
+	w.reads = append(w.reads, reads)
+	return nil
+}
+
+func (w *constantWalker) Exit(n hclsyntax.Node) hcl.Diagnostics {
+	last := len(w.reads) - 1
+	reads := w.reads[last]
+	w.reads = w.reads[:last]
+	w.reads[last-1] = w.reads[last-1] || reads
+	if x, ok := n.(hclsyntax.Expression); ok && !reads {
 		switch c := x.(type) {
 		case *hclsyntax.LiteralValueExpr, *hclsyntax.ParenthesesExpr, *hclsyntax.TupleConsExpr,
-			*hclsyntax.ObjectConsExpr, *hclsyntax.ObjectConsKeyExpr, *hclsyntax.AnonSymbolExpr:
-		case *hclsyntax.RelativeTraversalExpr:
-			// An attribute of a splat's element reads what the splat reads.
-			_, element := c.Source.(*hclsyntax.AnonSymbolExpr)
-			found = found || !element
+			*hclsyntax.ObjectConsExpr, *hclsyntax.ObjectConsKeyExpr:
 		case *hclsyntax.TemplateExpr:
-			found = found || !c.IsStringLiteral()
+			w.found = w.found || !c.IsStringLiteral()
 		default:
-			found = true
+			w.found = true
 		}
-		return nil
-	})
-	return found
+	}
+	return nil
 }
 
 func readsLocal(e hclsyntax.Expression) bool {

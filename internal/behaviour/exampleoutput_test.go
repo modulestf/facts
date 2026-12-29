@@ -49,16 +49,19 @@ func TestExampleOutputCovered(t *testing.T) {
 	// An example that something else may call is not sealed: the output stays
 	// at L1.
 	for name, extra := range map[string]map[string]string{
-		"the root calls it":        {"main.tf": "module \"ex\" {\n  source = \"./examples/complete\"\n}\n"},
-		"a sibling calls it":       {"examples/b/main.tf": "module \"ex\" {\n  source = \"../Complete\"\n}\n"},
-		"a test calls it":          {"tests/a.tftest.hcl": "run \"a\" {\n  module {\n    source = \"./examples/complete\"\n  }\n}\n"},
-		"an escape may":            {"main.tf": "locals {\n  a = \"\\u002f\"\n}\n"},
-		"a long escape may":        {"main.tf": "locals {\n  a = \"\\U00000063\"\n}\n"},
-		"a large file may":         {"big.tf": "# " + strings.Repeat("x", 3<<20) + "\n"},
-		"the root reads its files": {"main.tf": "output \"f\" {\n  value = fileset(\"${path.module}/examples\", \"**\")\n}\n"},
-		"a read may climb":         {"main.tf": "variable \"f\" {}\noutput \"f\" {\n  value = file(\"${path.module}/x/${var.f}\")\n}\n"},
-		"a json file is there":     {"x.tf.json": "{}"},
-		"a link is there":          {"link": "->examples/complete"},
+		"the root calls it":           {"main.tf": "module \"ex\" {\n  source = \"./examples/complete\"\n}\n"},
+		"a sibling calls it":          {"examples/b/main.tf": "module \"ex\" {\n  source = \"../Complete\"\n}\n"},
+		"a test calls it":             {"tests/a.tftest.hcl": "run \"a\" {\n  module {\n    source = \"./examples/complete\"\n  }\n}\n"},
+		"an escape may":               {"main.tf": "locals {\n  a = \"\\u002f\"\n}\n"},
+		"a long escape may":           {"main.tf": "locals {\n  a = \"\\U00000063\"\n}\n"},
+		"a large file may":            {"big.tf": "# " + strings.Repeat("x", 3<<20) + "\n"},
+		"the root reads its files":    {"main.tf": "output \"f\" {\n  value = fileset(\"${path.module}/examples\", \"**\")\n}\n"},
+		"a nested directory calls it": {ex + "/sub/main.tf": "module \"p\" {\n  source = \"../\"\n}\n"},
+		"a wildcard may":              {"main.tf": "output \"f\" {\n  value = fileset(\"${path.module}/examples/*\", \"*.tf\")\n}\n"},
+		"a string names a file":       {"main.tf": "output \"f\" {\n  value = \"examples\"\n}\n"},
+		"a read may climb":            {"main.tf": "variable \"f\" {}\noutput \"f\" {\n  value = file(\"${path.module}/x/${var.f}\")\n}\n"},
+		"a json file is there":        {"x.tf.json": "{}"},
+		"a link is there":             {"link": "->examples/complete"},
 	} {
 		b, h := in(ex, call), in(ex, call+out)
 		for p, body := range extra {
@@ -68,8 +71,16 @@ func TestExampleOutputCovered(t *testing.T) {
 			t.Errorf("%s: levels %v", name, tr.Levels)
 		}
 	}
+	// A file renamed into the example may have been read at its old path.
+	b, h := in(ex, call), in(ex, call)
+	b["payload.txt"], h[ex+"/outputs.tf"] = out, out
+	for _, tr := range runPair(t, b, h, "").Triggers {
+		if str(tr.Address) == "output.arn" && tr.Levels[0] != LevelL1 {
+			t.Errorf("renamed: levels %v", tr.Levels)
+		}
+	}
 	// Its own files and files no tool loads may hold the name.
-	b, h := in(ex, call+"# complete\n"), in(ex, call+"# complete\n"+out)
+	b, h = in(ex, call+"# complete\n"), in(ex, call+"# complete\n"+out)
 	b["README.md"], h["README.md"] = "complete", "complete"
 	if tr := onlyTrigger(t, runPair(t, b, h, "")); len(tr.Levels) != 1 || tr.Levels[0] != LevelL4 {
 		t.Errorf("sealed: levels %v", tr.Levels)

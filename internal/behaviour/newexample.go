@@ -44,12 +44,7 @@ func (c *classifier) newExample(dir string, changes []change) bool {
 // could spell it. Any link, submodule pointer or configuration file whose
 // content is not read, in either tree, is a no, and so is any doubt.
 func (c *classifier) sealedExample(dir string) bool {
-	sealed, done := c.sealed[dir]
-	if !done {
-		sealed = strings.HasPrefix(dir, "examples/") && !c.hasLinks() && c.unnamed(dir)
-		c.sealed[dir] = sealed
-	}
-	return sealed
+	return strings.HasPrefix(dir, "examples/") && !hasLinks(c.base, c.head) && c.unnamed(dir)
 }
 
 // unnamed reports a directory whose last path segment no configuration file

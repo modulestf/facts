@@ -31,7 +31,9 @@ type classifier struct {
 	lim        facts.Limits
 	views      map[string][2]*view // dir -> base and head view
 	sites      *scan
-	sealed     map[string]bool // dir -> sealedExample
+	unreadable bool            // no tree reads a file or holds a link
+	outputs    map[string]bool // file -> addedOutputCovered
+	renamed    map[string]bool // head path of a renamed entry
 }
 
 // change is one changed tree entry.
@@ -60,7 +62,7 @@ func Run(o Options) (*Report, error) {
 	} else if base, _, err = facts.ReadDiffBase(head, o.Diff, o.Limits); err != nil {
 		return nil, err
 	}
-	c := &classifier{head: head, base: base, lim: o.Limits, views: map[string][2]*view{}, sealed: map[string]bool{}}
+	c := &classifier{head: head, base: base, lim: o.Limits, views: map[string][2]*view{}, outputs: map[string]bool{}, renamed: map[string]bool{}}
 	if o.Schema != "" {
 		o.Limits.Stats.Phase("schema")
 		if c.schema, err = schema.Load("", []string{o.Schema}, o.Limits.Deadline); err != nil {
@@ -77,7 +79,10 @@ func (c *classifier) run() (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.sites = sc
+	c.sites, c.unreadable = sc, sc.readsNoFile() && !hasLinks(c.base, c.head)
+	for _, ch := range changes {
+		c.renamed[ch.path] = ch.prev != ""
+	}
 	var specs []spec
 	inert := map[string]bool{}
 	tfDirs := map[string]bool{}
@@ -142,8 +147,8 @@ func (c *classifier) fileChange(ch change, sc *scan) (spec, bool) {
 			site, reached = sc.reachedBy(ch.prev)
 		}
 		if !reached {
-			s.reason = "a read site with a dynamic path, or a link, may reach the test file"
-			return s, (nativeTest(ch.path) || nativeTest(ch.prev)) && (sc.dynamic() || c.hasLinks())
+			s.reason = "the tree reads files or holds a link, so something may read the test file"
+			return s, (nativeTest(ch.path) || nativeTest(ch.prev)) && !c.unreadable
 		}
 		s.reason = fmt.Sprintf("read by %s:%d", site.File, site.Line)
 	}
@@ -152,15 +157,26 @@ func (c *classifier) fileChange(ch change, sc *scan) (spec, bool) {
 
 // hasLinks reports a symbolic link in either tree: a read of it by its own
 // path may be a read of any file.
-func (c *classifier) hasLinks() bool {
-	for _, t := range []*facts.Tree{c.base, c.head} {
-		for _, e := range t.Entries {
-			if e.Kind == facts.KindSymlink {
-				return true
-			}
-		}
+func hasLinks(trees ...*facts.Tree) bool {
+	return slices.ContainsFunc(trees, func(t *facts.Tree) bool {
+		return slices.ContainsFunc(t.Paths, func(p string) bool { return t.Entries[p].Kind == facts.KindSymlink })
+	})
+}
+
+// addedOutputCovered reports that the plan of its own example is the evidence
+// for an output the change adds to file: nothing else calls the example, no
+// tree reads a file, and no string names the file, which is not renamed.
+func (c *classifier) addedOutputCovered(file string) bool {
+	covered, done := c.outputs[file]
+	dir := path.Dir(file)
+	nested := func(p string) bool { return strings.HasPrefix(path.Dir(p), dir+"/") && configLike(path.Base(p)) }
+	if !done {
+		_, named := c.sites.reachedBy(file)
+		covered = c.unreadable && !named && !c.renamed[file] && c.sealedExample(dir) &&
+			!slices.ContainsFunc(c.base.Paths, nested) && !slices.ContainsFunc(c.head.Paths, nested)
+		c.outputs[file] = covered
 	}
-	return false
+	return covered
 }
 
 // nativeTest reports a native test file in a tests directory. Only

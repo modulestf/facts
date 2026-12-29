@@ -240,7 +240,7 @@ func computedConstant(xs ...*exprInfo) string {
 				return nil
 			}
 			for _, sides := range [][2]hclsyntax.Expression{{op.LHS, op.RHS}, {op.RHS, op.LHS}} {
-				if len(sides[0].Variables()) > 0 && holdsComputedConstant(sides[1]) {
+				if len(sides[0].Variables()) > 0 && (holdsComputedConstant(sides[1]) || len(sides[1].Variables()) == 0 && callsFunction(sides[1])) {
 					why = "an input is compared with a computed constant, which no case of the sweep reaches"
 				}
 			}
@@ -248,6 +248,17 @@ func computedConstant(xs ...*exprInfo) string {
 		})
 	}
 	return why
+}
+
+func callsFunction(e hclsyntax.Expression) bool {
+	found := false
+	_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics {
+		if _, ok := n.(*hclsyntax.FunctionCallExpr); ok {
+			found = true
+		}
+		return nil
+	})
+	return found
 }
 
 // literalSet holds the distinct literals of the expressions, by kind.

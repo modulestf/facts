@@ -52,19 +52,13 @@ func (s *scan) reachedBy(p string) (facts.ReadSite, bool) {
 	return facts.ReadSite{}, false
 }
 
-// unread reports a file that no read site can reach, when every one is known.
-func (s *scan) unread(p string) bool {
-	_, reached := s.reachedBy(p)
-	return s.complete && !reached && !s.dynamic()
-}
-
-// dynamic reports a read function, a read attribute or a string built on
-// path.module whose path has a part known only at plan, which may climb out
-// of its static prefix. Any other template is a string like a name or an
-// ARN; a read function that takes one by reference reaches every file.
-func (s *scan) dynamic() bool {
-	return slices.ContainsFunc(s.sites, func(r facts.ReadSite) bool {
-		return !r.Exact && (r.Kind != "path" || r.Anchor == facts.AnchorModule)
+// readsNoFile reports trees in which no read function or attribute and no
+// string built on path.module is there, whatever its path, and every site is
+// known. A path rule is not enough here: a dynamic part may climb, fileset
+// expands a wildcard, and a link stands for another file.
+func (s *scan) readsNoFile() bool {
+	return s.complete && !slices.ContainsFunc(s.sites, func(r facts.ReadSite) bool {
+		return r.Kind != "path" || r.Anchor == facts.AnchorModule
 	})
 }
 

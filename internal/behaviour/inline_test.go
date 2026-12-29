@@ -193,10 +193,12 @@ func TestNativeTestFileInert(t *testing.T) {
 			with("tests/a.tftest.hcl", run+"# c\n", "variable \"f\" {}\nlocals {\n  a = \"${path.module}/fixtures/${var.f}\"\n}\n"), false},
 		"renamed to a document":   {with("tests/a.tftest.hcl", run, "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), with("README.md", run, "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), false},
 		"renamed from a document": {with("README.md", run, "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), with("tests/a.tftest.hcl", run, "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), false},
+		"a wildcard fileset": {map[string]string{"main.tf": "locals {\n  a = fileset(\"${path.module}/test*\", \"*.hcl\")\n}\n"},
+			with("tests/a.tftest.hcl", run, "locals {\n  a = fileset(\"${path.module}/test*\", \"*.hcl\")\n}\n"), false},
 		"a document beside a dynamic site": {with("README.md", "a", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"),
 			with("README.md", "b", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), true},
-		"a fixed read site": {with("tests/a.tftest.hcl", run, "locals {\n  a = file(\"${path.module}/fixtures/a\")\n}\n"),
-			with("tests/a.tftest.hcl", run+"# c\n", "locals {\n  a = file(\"${path.module}/fixtures/a\")\n}\n"), true},
+		"any read function": {with("tests/a.tftest.hcl", run, "locals {\n  a = file(\"${path.module}/fixtures/a\")\n}\n"),
+			with("tests/a.tftest.hcl", run+"# c\n", "locals {\n  a = file(\"${path.module}/fixtures/a\")\n}\n"), false},
 	} {
 		if r := runPair(t, tc.base, tc.head, ""); r.Inert != tc.inert {
 			t.Errorf("%s: inert %v, want %v (%v)", name, r.Inert, tc.inert, categories(r))
@@ -445,8 +447,24 @@ func TestInlinedDifferenceListed(t *testing.T) {
 	if ts.State != StateUnverifiable || ts.Complete == nil || !*ts.Complete || len(ts.Outstanding) != 1 || ts.EvidenceDigest == "" {
 		t.Errorf("state %+v", ts)
 	}
+	// Claims that state both sides of all it shows do not verify it.
+	base := tr
+	base.ID = "T-001"
+	l.Runs[0].TriggerID = base.ID
+	known := map[string]json.RawMessage{"x": raw("a")}
+	claims := []Claim{{ClaimID: "C-1", PredicateType: PredExprEquals, Node: base.ID, Revision: "base", Inputs: known, Expected: raw(1)},
+		{ClaimID: "C-2", PredicateType: PredExprEquals, Node: base.ID, Revision: "head", Inputs: known, Expected: raw(2)}}
+	ev := Evaluate(&Report{Triggers: []Trigger{base}}, l, claims, nil)
+	if ts := ev.Triggers[0]; ts.State != StateUnverifiable || len(ts.Outstanding) != 0 || ts.Reason != reasonInlined || *ts.Complete {
+		t.Errorf("explained: %+v, claims %+v", ts, ev.Claims)
+	}
+	base.Inlined = false
+	if ts := Evaluate(&Report{Triggers: []Trigger{base}}, l, claims, nil).Triggers[0]; ts.State != StateVerified {
+		t.Errorf("not inlined: %s", ts.State)
+	}
+	l.Runs[0].TriggerID = tr.ID
 	l.Runs[0].Observations.Head = head[1:]
-	if ts := evalTrigger(tr, l, nil, nil, nil, false); ts.Reason == reasonInlinedSame {
+	if ts := evalTrigger(tr, l, nil, nil, nil, false); ts.Reason == reasonInlined {
 		t.Errorf("a missing case reads as no difference")
 	}
 }
