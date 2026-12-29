@@ -328,7 +328,8 @@ path, such as a Markdown file or one under .github/, that no HCL read site
 reaches, and whose exec bit did not change. Read sites are file function
 arguments, file calls inside the templates templatefile reads, local_file,
 archive_file and external attributes, provisioner scripts, and any string
-that is a path. Two kinds of string are none: an IAM path such as "/" or
+that is a path, a whole directory such as "." or path.module by itself
+included. Two kinds of string are none: an IAM path such as "/" or
 "/service-role/" that goes, through locals, variables and calls of modules
 the tree holds, only to the path or path_prefix of aws_iam_* resource or
 data blocks that no expression reads whole or by path or path_prefix; and

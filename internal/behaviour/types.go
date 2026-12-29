@@ -167,9 +167,7 @@ type Trigger struct {
 	BaseAbsent bool `json:"base_absent,omitempty"`
 	HeadAbsent bool `json:"head_absent,omitempty"`
 	// Inlined marks a trigger whose expressions have locals put in place and
-	// then differ. The sweep never verifies it by itself, even when
-	// verified claims explain every difference it shows: the states come from the literals of the text, and what a
-	// local holds can single out a value they do not reach. An optional field.
+	// then differ. An optional field.
 	Inlined bool `json:"inlined,omitempty"`
 	// Follows marks a trigger whose state follows other triggers': an added
 	// optional variable, which follows every trigger whose source range holds
@@ -200,6 +198,9 @@ type Trigger struct {
 type Input struct {
 	Name string `json:"name"`
 	Type string `json:"type"`
+	// TypeChanged is set when both revisions declare the variable and with
+	// different types: Type is then the head's alone. An optional field.
+	TypeChanged bool `json:"type_changed,omitempty"`
 	// Declaration describes the variable's block at the head in the
 	// trigger's module directory, omitted when the directory does not
 	// decompose or is not fully walked at either revision, or holds no such

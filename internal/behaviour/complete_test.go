@@ -18,7 +18,7 @@ func completeReport() *Report {
 			{Path: "README.md", ChangeKind: KindModified, Inert: true, TriggerIDs: []string{"T-002"}}},
 		Triggers: []Trigger{
 			{ID: "T-001", File: "main.tf", Line: &line, Category: CatWrapper, Address: &addr, Attribute: &attr,
-				BaseExpr: new("compact(var.v)"), HeadExpr: new("var.v"),
+				BaseExpr: new("var.v"), HeadExpr: new("var.v"),
 				Levels: []string{LevelL1, LevelL3}, Cases: []Case{{ID: "a", Inputs: in("a")}, {ID: "b", Inputs: in("b")}}},
 			{ID: "T-002", File: "README.md", Category: CatNonHCL, Levels: []string{LevelL4}},
 			{ID: "T-003", File: "main.tf", Line: &line, Category: CatLiteral, Address: &addr, Attribute: new("tags"), Levels: []string{LevelL4}},

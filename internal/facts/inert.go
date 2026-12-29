@@ -511,9 +511,16 @@ func (s *siteScan) funcs(e hclsyntax.Expression) {
 // expr adds the read function calls and the path strings inside e, and
 // records in refs the aws_iam_* blocks it reads.
 func (s *siteScan) expr(e hclsyntax.Expression) {
-	parts := map[hclsyntax.Node]bool{}                                 // literal parts of a template, judged with it
+	parts := map[hclsyntax.Node]bool{}                                 // parts of a template, judged with it
 	gone := map[hclsyntax.Node]bool{}                                  // arguments whose text the call's result never holds
+	noDir := map[hclsyntax.Node]bool{}                                 // strings that are no directory handed on; see notDir
 	_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics { // the walker returns no diagnostics
+		for _, x := range notDir(n) {
+			noDir[x] = true
+		}
+		if x, ok := n.(hclsyntax.Expression); ok && !gone[x] && !parts[x] && !noDir[x] {
+			s.wholeDir(x)
+		}
 		switch x := n.(type) {
 		case *hclsyntax.ScopeTraversalExpr:
 			if block, ok := iamRef(x.Traversal); ok {
@@ -521,6 +528,9 @@ func (s *siteScan) expr(e hclsyntax.Expression) {
 			}
 		case *hclsyntax.FunctionCallExpr:
 			s.call(x)
+			if name := strings.TrimPrefix(x.Name, "core::"); (name == "fileset" || name == "fileexists") && len(x.Args) > 0 {
+				gone[x.Args[0]] = true // the call's own site covers it, and reads names alone
+			}
 			if i, ok := goneArg[x.Name]; ok && i < len(x.Args) {
 				gone[x.Args[i]] = true
 			}
@@ -577,6 +587,49 @@ func linkSites(t *Tree, sites []ReadSite, lim Limits) ([]ReadSite, error) {
 	return out, nil
 }
 
+// wholeDir records e as a read site when it names a whole directory by
+// itself: a literal such as "." or "./", or path.module, path.root or
+// path.cwd, with or without a slash after it. Code the tree does not hold, a
+// module's or a provider's, may read any file under it. An empty string names
+// none: it is how an argument is left unset.
+func (s *siteScan) wholeDir(e hclsyntax.Expression) {
+	anchor, text, exact := staticPath(e)
+	_, bare := e.(*hclsyntax.ScopeTraversalExpr)
+	if x, ok := e.(*hclsyntax.TemplateExpr); ok && exact && len(x.Parts) > 1 && path.Clean("/"+text) == "/" {
+		text = "." // "${path.module}/": the text after the reference adds nothing
+	}
+	if bare && anchor != AnchorNone || exact && text != "" && path.Clean(text) == "." {
+		s.sites = append(s.sites, ReadSite{File: s.file, Line: e.Range().Start.Line, Kind: "path", Anchor: anchor,
+			Dir: s.dir, Text: text, Exact: exact})
+	}
+}
+
+// notDir returns the operands of n that hand no directory on, whatever
+// their text: the sides of a comparison, the separator join puts between
+// others, the text replace puts in, and path.cwd in basename, which keeps the
+// name of an absolute path. path.module and path.root may be ".", which it
+// hands on.
+func notDir(n hclsyntax.Node) []hclsyntax.Node {
+	switch x := n.(type) {
+	case *hclsyntax.BinaryOpExpr:
+		return []hclsyntax.Node{x.LHS, x.RHS}
+	case *hclsyntax.FunctionCallExpr:
+		if i, ok := map[string]int{"join": 0, "replace": 2}[x.Name]; ok && i < len(x.Args) {
+			return []hclsyntax.Node{x.Args[i]}
+		}
+		if x.Name == "basename" && len(x.Args) == 1 {
+			if tr, ok := x.Args[0].(*hclsyntax.ScopeTraversalExpr); ok && pathAnchor(tr) != "" {
+				if a, ok := tr.Traversal[1].(hcl.TraverseAttr); ok && a.Name == "cwd" {
+					return []hclsyntax.Node{tr}
+				}
+			}
+		}
+	case *hclsyntax.TemplateWrapExpr:
+		return []hclsyntax.Node{x.Wrapped} // judged with the template
+	}
+	return nil
+}
+
 // goneArg is, by built-in function, the index of the argument whose text
 // the result never holds: what replace replaces, the separator split splits
 // on, the characters or affix a trim removes, and what startswith, endswith
@@ -597,7 +650,7 @@ func (s *siteScan) add(kind string, e hclsyntax.Expression, read bool) {
 	case anchor == AnchorNone && !read:
 		return
 	case !read && anchor == AnchorRoot && exact && path.Clean(text) == ".":
-		return // an empty or "." string, as in a default of "", reads nothing by itself
+		return // an empty string, as in a default of "", reads nothing by itself; for ".", see wholeDir
 	}
 	s.sites = append(s.sites, ReadSite{File: s.file, Line: e.Range().Start.Line, Kind: kind, Anchor: anchor,
 		Dir: s.dir, Text: text, Exact: exact})

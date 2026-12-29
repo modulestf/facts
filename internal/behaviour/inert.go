@@ -52,6 +52,45 @@ func (s *scan) reachedBy(p string) (facts.ReadSite, bool) {
 	return facts.ReadSite{}, false
 }
 
+// takesBytes returns the first read site that takes the bytes of p, if any:
+// a file function or file attribute, an exact path or a whole directory. It
+// is narrower than reachedBy, for a file whose expressions already have a
+// trigger. It leaves out what reaches every file only because its path is not
+// known: a command a shell runs, a template at a computed path, and a string
+// that is a path in part or is all slashes, such as the prefix "/". A path in
+// an example is relative to that example, where Terraform runs. fileset and
+// fileexists read names alone, so they count only when the change is not
+// just to the content.
+func (s *scan) takesBytes(p string, contentOnly bool) (facts.ReadSite, bool) {
+	for _, site := range s.sites {
+		switch site.Kind {
+		case "fileset", "fileexists":
+			if contentOnly {
+				continue
+			}
+		case "command", "interpreter", "program", "template":
+			continue
+		case "templatefile":
+			if site.Anchor == facts.AnchorNone {
+				continue
+			}
+		case "path":
+			wholeDir := !site.Exact && site.Text == ""
+			if !site.Exact && !wholeDir || site.Text != "" && strings.Trim(site.Text, "/") == "" {
+				continue
+			}
+		}
+		roots := s.roots
+		if site.Dir != "." && slices.Contains(s.roots, site.Dir) {
+			roots = []string{site.Dir}
+		}
+		if site.Reaches(p, roots) {
+			return site, true
+		}
+	}
+	return facts.ReadSite{}, false
+}
+
 // readsNoFile reports trees in which no read function or attribute and no
 // string built on path.module is there, whatever its path, and every site is
 // known. A path rule is not enough here: a dynamic part may climb, fileset

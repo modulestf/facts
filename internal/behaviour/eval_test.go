@@ -254,7 +254,8 @@ const (
 )
 
 // withCases sets the required L1 cases of a trigger of b to the case ids
-// and inputs of the observations obs.
+// and inputs of the observations obs, and its expressions to the same
+// text: these tests are about the observations.
 func withCases(t *testing.T, b *Report, id string, obs ...string) {
 	t.Helper()
 	var cases []Case
@@ -274,6 +275,10 @@ func withCases(t *testing.T, b *Report, id string, obs ...string) {
 	for i := range b.Triggers {
 		if b.Triggers[i].ID == id {
 			b.Triggers[i].Cases = cases
+			if !strings.Contains(str(b.Triggers[i].HeadExpr), "vpc_security_group_ids") {
+				continue
+			}
+			b.Triggers[i].BaseExpr, b.Triggers[i].HeadExpr = new("var.vpc_security_group_ids"), new("var.vpc_security_group_ids")
 		}
 	}
 }
@@ -646,7 +651,7 @@ func TestReadLadderRefuses(t *testing.T) {
 func TestSweepContract(t *testing.T) {
 	t.Parallel()
 	b := pr556TwoTriggers(t)
-	known := `{"case":"t","known":true,"value":1,"unknown_mask":false}`
+	known := `{"case":"t","known":true,"value":1,"unknown_mask":false,"inputs":{"vpc_security_group_ids":{"value":["a"],"unknown":false,"null":false,"omitted":false}}}`
 	cases := []struct {
 		name, base, head string
 		want, attr       string
@@ -661,13 +666,14 @@ func TestSweepContract(t *testing.T) {
 		{"partly known without its parts", `{"case":"c","known":false,"wholly_unknown":false,"length":2,"unknown_mask":[true,false]}`,
 			`{"case":"c","known":false,"wholly_unknown":false,"length":2,"unknown_mask":[true,false]}`, StateUnverifiable, ""},
 		{"error at one side", `{"case":"c","known":false,"error":true}`, `{"case":"c","known":true,"value":1,"unknown_mask":false}`, StateUnverifiable, "error"},
-		{"error at both sides is equal", `{"case":"c","known":false,"error":true}`, `{"case":"c","known":false,"error":true}`, StateVerified, ""},
+		{"error at both sides is equal", `{"case":"c","known":false,"error":true,"inputs":{"vpc_security_group_ids":{"value":["b"],"unknown":false,"null":false,"omitted":false}}}`,
+			`{"case":"c","known":false,"error":true,"inputs":{"vpc_security_group_ids":{"value":["b"],"unknown":false,"null":false,"omitted":false}}}`, StateVerified, ""},
 		{"other inputs", `{"case":"c","known":true,"value":1,"unknown_mask":false,"inputs":{"x":{"value":2,"unknown":false,"null":false,"omitted":false}}}`,
 			`{"case":"c","known":true,"value":1,"unknown_mask":false}`, StateUnverifiable, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			withCases(t, b, "T-001", known, `{"case":"c"}`)
+			withCases(t, b, "T-001", known, c.base)
 			r := evalWith(t, b, ladder(t, sweepRun("T-001", "L1", known+","+c.base, known+","+c.head), noCoverage))
 			s := r.Triggers[0]
 			listed := c.attr == "" || slices.ContainsFunc(s.Changes, func(ch Change) bool { return ch.Attribute == c.attr && !ch.Explained })
@@ -830,7 +836,7 @@ func TestSweepPR556Explained(t *testing.T) {
 		}
 	}
 	r = evalWith(t, b, ladder(t, run, noCoverage), claims...)
-	if s := r.Triggers[0]; s.State != StateVerified {
+	if s := r.Triggers[0]; s.State != StateUnverifiable || len(s.Outstanding) != 0 || s.Reason != reasonDiffers {
 		t.Errorf("with exact value claims: %s", mustJSON(t, s))
 	}
 }
@@ -905,10 +911,11 @@ func pr556FilterClaims(node string, first int) []string {
 	return out
 }
 
-// TestSweepPR556Verified: seven scoped unknown-ness claims and six
-// filtering claims, within the host's cap of 20, verify T-001; every
-// change stays listed.
-func TestSweepPR556Verified(t *testing.T) {
+// TestSweepPR556AllExplained: seven scoped unknown-ness claims and six
+// filtering claims, within the host's cap of 20, explain every difference
+// the sweep of T-001 shows; every change stays listed. The
+// two texts differ, so that still does not verify it.
+func TestSweepPR556AllExplained(t *testing.T) {
 	b := pr556TwoTriggers(t)
 	var base, head []string
 	for _, c := range b.Triggers[0].Cases {
@@ -926,7 +933,7 @@ func TestSweepPR556Verified(t *testing.T) {
 		}
 	}
 	s := r.Triggers[0]
-	if s.State != StateVerified || len(s.Changes) == 0 {
+	if s.State != StateUnverifiable || len(s.Changes) == 0 || len(s.Outstanding) != 0 || *s.Complete || s.Reason != reasonDiffers {
 		t.Errorf("T-001: %s", mustJSON(t, s))
 	}
 	// Without the null claims of the security group ids, the cases where
@@ -1040,7 +1047,7 @@ func TestSweepCapPerLevel(t *testing.T) {
 	b := pr556TwoTriggers(t)
 	var obs []string
 	for i := range maxSweepCases {
-		obs = append(obs, fmt.Sprintf(`{"case":"c%d","known":true,"value":1,"unknown_mask":false}`, i))
+		obs = append(obs, fmt.Sprintf(`{"case":"c%d","known":true,"value":1,"unknown_mask":false,"inputs":{"vpc_security_group_ids":{"value":["%d"],"unknown":false,"null":false,"omitted":false}}}`, i, i))
 	}
 	withCases(t, b, "T-001", obs...)
 	b.Triggers[0].Levels = []string{LevelL1, LevelL2}

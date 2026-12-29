@@ -294,7 +294,8 @@ func (l *Ladder) check() string {
 // claim is decided at its own revision. A trigger is refuted when one of
 // its claims is. A trigger that selects L1 or L3 is decided by the tool's
 // own sweep (see sweep): verified when no case differs between base and
-// head, or every difference is explained by verified claims. A trigger
+// head, or every difference is explained by verified claims, and its cases
+// reach every difference there can be (see inconclusive). A trigger
 // that selects L4 is covered when its address, and changed attribute, are
 // in a planned example and none of its claims is unverifiable. A merged
 // trigger that selects both needs both, and is then covered. Anything else
@@ -335,10 +336,6 @@ func Evaluate(b *Report, l *Ladder, claims []Claim, discarded []Discarded) *Eval
 	}
 	return r
 }
-
-// reasonInlined is the reason of a trigger with locals put in place whose
-// sweep leaves no difference unexplained.
-const reasonInlined = "the sweep of a text with its locals in place can miss a difference, so it never verifies the change by itself"
 
 // followEval decides the followers once every other trigger is decided.
 type followEval struct {
@@ -445,8 +442,12 @@ func evalTrigger(t Trigger, l *Ladder, states []ClaimState, claims []Claim, veri
 		}
 		slices.Sort(ts.Outstanding)
 		complete := res.complete
-		if t.Inlined && res.why == "" {
-			complete, res.why = false, reasonInlined
+		// Shown or not, a difference says nothing of one the cases miss.
+		if missed := inconclusive(t); missed != "" {
+			complete = false
+			if res.complete {
+				res.why = strings.TrimPrefix(res.why+"; "+missed, "; ")
+			}
 		}
 		switch {
 		case len(ts.Outstanding) > maxOutstanding:

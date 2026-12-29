@@ -32,7 +32,7 @@ func TestExampleOutputCovered(t *testing.T) {
 		"an output changed":             {in(ex, call+"output \"arn\" {\n  value = module.q.id\n}\n"), in(ex, call+out), ex, "planned", nil, StateUnverifiable},
 		"an output removed":             {in(ex, call+out), in(ex, call), ex, "planned", nil, StateUnverifiable},
 		"an argument added":             {in(ex, call+out), in(ex, call+"output \"arn\" {\n  value     = module.q.arn\n  sensitive = true\n}\n"), ex, "planned", nil, StateUnverifiable},
-		"a module argument named value": {in(ex, call), in(ex, "module \"q\" {\n  source = \"../..\"\n  value  = path.root\n}\n"), ex, "planned", nil, StateUnverifiable},
+		"a module argument named value": {in(ex, call), in(ex, "module \"q\" {\n  source = \"../..\"\n  value  = var.v\n}\n"), ex, "planned", nil, StateUnverifiable},
 		"a literal output changed":      {in(ex, "output \"a\" {\n  value = 1\n}\n"), in(ex, "output \"a\" {\n  value = 2\n}\n"), ex, "planned", nil, StateUnverifiable},
 		"a local added":                 {in(ex, call), in(ex, call+"locals {\n  a = module.q.arn\n}\n"), ex, "planned", nil, StateUnverifiable},
 		"an output of a module":         {in("modules/m", call), in("modules/m", call+out), ex, "planned", nil, StateUnverifiable},
@@ -67,7 +67,8 @@ func TestExampleOutputCovered(t *testing.T) {
 		for p, body := range extra {
 			b[p], h[p] = body, body
 		}
-		if tr := onlyTrigger(t, runPairLinks(t, b, h)); len(tr.Levels) != 1 || tr.Levels[0] != LevelL1 {
+		// The output is the last trigger: the file's bytes may have one too.
+		if tr := lastTrigger(runPairLinks(t, b, h)); len(tr.Levels) != 1 || tr.Levels[0] != LevelL1 {
 			t.Errorf("%s: levels %v", name, tr.Levels)
 		}
 	}
@@ -125,3 +126,5 @@ func runPairLinks(t *testing.T, base, head map[string]string) *Report {
 	}
 	return r
 }
+
+func lastTrigger(r *Report) Trigger { return r.Triggers[len(r.Triggers)-1] }

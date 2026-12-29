@@ -161,7 +161,9 @@ func TestOverrideFileRefusesDirectory(t *testing.T) {
 				return map[string]string{name: body, "main.tf": "resource \"a_b\" \"c\" {\n  dynamic \"rule\" {\n    for_each = [1]\n    content {\n      id = " + v + "\n    }\n  }\n}\n"}
 			}
 			r := runPair(t, tree("1"), tree("2"), "")
-			if len(r.Triggers) != 1 || r.Inert || (r.Triggers[0].Address == nil) != refused {
+			// Beside a JSON file the bytes of main.tf have a trigger too.
+			placed := slices.ContainsFunc(r.Triggers, func(tr Trigger) bool { return tr.Address != nil })
+			if len(r.Triggers) == 0 || r.Inert || placed == refused {
 				t.Errorf("want refused %v: %s", refused, mustJSON(t, r))
 			}
 		})
