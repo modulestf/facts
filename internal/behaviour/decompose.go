@@ -118,11 +118,11 @@ func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit
 		if !ignoredName(name) && (strings.HasSuffix(name, ".tf.json") || strings.HasSuffix(name, ".tofu") || strings.HasSuffix(name, ".tofu.json")) {
 			v.unwalked = true
 		}
-		if ignoredName(name) || !strings.HasSuffix(name, ".tf") {
+		if !ignoredName(name) && overrideName(name) {
+			refuse(e.Path+" is an override file, which merges into other blocks", "")
 			continue
 		}
-		if name == "override.tf" || strings.HasSuffix(name, "_override.tf") {
-			refuse(e.Path+" is an override file, which merges into other blocks", "")
+		if ignoredName(name) || !strings.HasSuffix(name, ".tf") {
 			continue
 		}
 		if e.Kind == facts.KindOversize {
@@ -817,6 +817,10 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 			continue
 		}
 		n := len(d.out)
+		unshown := reasonBlock
+		if len(prefix) == 0 && planShowsBlock(bg, hg, k) {
+			unshown = ""
+		}
 		s := spec{addr: hi.addr, attr: attr, kind: kind, res: ctx}
 		s.file, s.line = hi.file, 0
 		if first.head != nil {
@@ -848,7 +852,7 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 			}
 			s.b, s.h = forEachOf(first.base, bi.src), forEachOf(first.head, hi.src)
 			if !s.forEachOnly {
-				s.reason = blockReason(bi.src, hi.src, k, bl, hl, hg, kind, len(prefix) > 0)
+				s.reason = unshown
 			}
 			switch {
 			case s.forEachOnly:
@@ -889,13 +893,13 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 					e.file, e.line = bi.file, extra.base.TypeRange.Start.Line
 				}
 				e.cat = CatUnclassified
-				e.reason = blockReason(bi.src, hi.src, k, one(extra.base), one(extra.head), hg, e.kind, len(prefix) > 0)
+				e.reason = unshown
 				d.add(e)
 			}
 		default:
 			s.cat = CatUnclassified
 			if ctx != nil {
-				s.reason = blockReason(bi.src, hi.src, k, bl, hl, hg, kind, len(prefix) > 0)
+				s.reason = unshown
 			}
 			d.add(s)
 		}
@@ -933,12 +937,6 @@ func relabelled(bl, hl []*hclsyntax.Block) bool {
 		}
 	}
 	return false
-// one is the list of a block, empty for none.
-func one(b *hclsyntax.Block) []*hclsyntax.Block {
-	if b == nil {
-		return nil
-	}
-	return []*hclsyntax.Block{b}
 }
 
 // onlyForEach reports two lists of one dynamic block group that differ
