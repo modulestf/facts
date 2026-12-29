@@ -52,7 +52,7 @@
           "change_kind": {"$ref": "#/$defs/change_kind"},
           "address": {"type": ["string", "null"]},
           "attribute": {"type": ["string", "null"]},
-          "base_expr": {"type": ["string", "null"], "maxLength": 4096},
+          "base_expr": {"type": ["string", "null"], "maxLength": 4096, "description": "The base expression, with the definition of each local in place of its reference when both sides allow it."},
           "head_expr": {"type": ["string", "null"], "maxLength": 4096},
           "referenced_inputs": {
             "type": "array",

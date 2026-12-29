@@ -124,12 +124,13 @@ func (c *classifier) fileChange(ch change, sc *scan) (spec, bool) {
 	docKind := func(e *facts.Entry) bool {
 		return e == nil || e.Kind != facts.KindSymlink && e.Kind != facts.KindSpecial
 	}
+	inertPath := func(p string) bool { return facts.InertDocPath(p) || nativeTest(p) }
 	switch {
 	case path.Base(ch.path) == ".terraform.lock.hcl":
 		s.reason = "the dependency lock file pins provider versions"
-	case !facts.InertDocPath(ch.path) || ch.prev != "" && !facts.InertDocPath(ch.prev):
+	case !inertPath(ch.path) || ch.prev != "" && !inertPath(ch.prev):
 	case !docKind(ch.h) || !docKind(ch.b):
-		s.reason = "a documentation path that is not a regular file"
+		s.reason = "a documentation or test path that is not a regular file"
 	case !sc.complete:
 		s.reason = "the read-site scan is incomplete: a .tf file does not parse, a configuration file is JSON or OpenTofu, or the tree has too many read sites"
 	default:
@@ -143,6 +144,12 @@ func (c *classifier) fileChange(ch change, sc *scan) (spec, bool) {
 		s.reason = fmt.Sprintf("read by %s:%d", site.File, site.Line)
 	}
 	return s, true
+}
+
+// nativeTest reports a native test file in a tests directory. Only
+// terraform test reads it, so it changes nothing for a caller of the module.
+func nativeTest(p string) bool {
+	return path.Base(path.Dir(p)) == "tests" && strings.HasSuffix(p, ".tftest.hcl")
 }
 
 // readTF returns a trigger for each changed .tf file that has no other
@@ -423,6 +430,13 @@ func (c *classifier) trigger(s spec) Trigger {
 	}
 	reason := s.reason
 	t.Limit = s.limit
+	v := c.views[path.Dir(s.file)]
+	// The L1 sweep evaluates the expression by itself, so its locals are put
+	// in place. Every level gets the same text: triggers of one change merge
+	// by it. An added or removed argument keeps its text as written.
+	if !s.baseAbsent && !s.headAbsent {
+		s.b, s.h = inlinePair(v, s.b, s.h)
+	}
 	var okB, okH bool
 	t.BaseExpr, okB = capped(s.b)
 	t.HeadExpr, okH = capped(s.h)
@@ -431,7 +445,6 @@ func (c *classifier) trigger(s spec) Trigger {
 		rb, rh = nil, nil
 	}
 	inputs, ctx := refs(rb, rh)
-	v := c.views[path.Dir(s.file)]
 	t.ReferencedInputs = c.inputs(v, inputs)
 	if s.gate != nil {
 		gin, gctx := refs(s.gate.expr)

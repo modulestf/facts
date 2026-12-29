@@ -664,6 +664,13 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 				d.add(s)
 			}
 		case hx == nil || !isLiteral(bx) || !isLiteral(hx):
+			// The same expression once each revision's locals are in place
+			// is known or unknown alike.
+			if bx != nil && hx != nil {
+				if ib, ih := inlinePair([2]*view{d.base, d.head}, bx, hx); ib.key() == ih.key() {
+					break
+				}
+			}
 			if emit, why := d.c.optionalComputed(ctx, p); emit {
 				s.cat, s.reason = CatUnknownPropagation, why
 				d.add(s)

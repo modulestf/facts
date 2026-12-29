@@ -422,6 +422,10 @@ func evalTrigger(t Trigger, l *Ladder, states []ClaimState, claims []Claim, veri
 		ts.Reason = cmp.Or(deref(t.Reason), "the trigger selects no level")
 		return ts
 	}
+	if dir, ok := exampleOutput(t, l); ok && !slices.ContainsFunc(states, func(c ClaimState) bool { return c.State == StateUnverifiable }) {
+		ts.State, ts.Reason = StateCovered, "the plan of "+dir+" evaluated the output it adds"
+		return ts
+	}
 	// Each family of levels the trigger selects must decide it: the sweep
 	// (L1, L2, L3), the plan coverage (L4) and the compat rules. A merged
 	// trigger can select more than one; one family never stands in for
@@ -506,6 +510,22 @@ func evalTrigger(t Trigger, l *Ladder, states []ClaimState, claims []Claim, veri
 		}
 	}
 	return ts
+}
+
+// exampleOutput reports a trigger that is an output the change adds to an
+// example whose own plan succeeded, and that example's directory. The output
+// has no base to differ from, no caller of the module reads it, and the plan
+// evaluated its expression.
+func exampleOutput(t Trigger, l *Ladder) (string, bool) {
+	if t.ChangeKind != KindAdded || deref(t.Attribute) != "value" || !strings.HasPrefix(deref(t.Address), "output.") {
+		return "", false
+	}
+	for _, e := range l.Coverage.Examples {
+		if e.Dir == path.Dir(t.File) && slices.Contains(plannedClasses, e.Head) {
+			return e.Dir, true
+		}
+	}
+	return "", false
 }
 
 // covered reports whether the trigger's address, and changed attribute,
