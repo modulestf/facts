@@ -92,8 +92,8 @@ type view struct {
 	unwalked bool
 	// inlined holds the locals resolved so far: see localText.
 	inlined map[string]inlined
-	// eager holds what eagerLocal decided so far.
-	eager map[string]bool
+	// eager and chain hold what eagerLocal and chainLocal decided so far.
+	eager, chain map[string]bool
 }
 
 // viewFile is one parsed .tf file of a view.
@@ -109,7 +109,7 @@ type viewFile struct {
 // every file, so why is the first cause and limit the Limit* token only when
 // every cause it found is that one review tool limit.
 func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit string) {
-	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}, inlined: map[string]inlined{}, eager: map[string]bool{}}
+	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}, inlined: map[string]inlined{}, eager: map[string]bool{}, chain: map[string]bool{}}
 	if t == nil {
 		return v, "", ""
 	}

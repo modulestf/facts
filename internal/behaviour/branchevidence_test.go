@@ -1,6 +1,7 @@
 package behaviour
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -84,6 +85,9 @@ func TestBranchEvidence(t *testing.T) {
 		{"an expanded last argument", `concat(var.a, var.b)`, `concat(var.a...)`, reasonBranch},
 		{"comment text in a directive", `"p%{ if var.a }#old%{ endif }"`, `"p%{ if var.a }#new%{ endif }"`, reasonBranch},
 		{"comment text in a loop directive", `"p%{ for x in var.a }//old%{ endfor }"`, `"p%{ for x in var.a }//new%{ endfor }"`, reasonBranch},
+		{"text made an interpolation", `"${var.a}try(var.b.x, 1)"`, `"${var.a}${try(var.b.x, 1)}"`, reasonBranch},
+		{"an interpolation made text", `"${var.a}${try(var.b.x, 1)}"`, `"${var.a}try(var.b.x, 1)"`, reasonBranch},
+		{"a reference made an interpolation", `"${var.a}var.b"`, `"${var.a}${var.b}"`, ""},
 		{"text beside a directive", `"p%{ if var.a }x%{ endif }"`, `"q%{ if var.a }x%{ endif }"`, reasonBranch},
 		{"comment text in a template", `"${var.a}#old"`, `"${var.a}#new"`, ""},
 		{"a call in a template", `"${upper(var.a)}-x"`, `"${upper(var.b)}-x"`, ""},
@@ -195,7 +199,7 @@ func TestBlockArgumentEvidence(t *testing.T) {
 // the change adds only when no part of it can be left out of the plan.
 func TestWholeBlockEvidence(t *testing.T) {
 	t.Parallel()
-	locals := "locals {\n  make = var.a && var.b\n  either = var.a || var.b\n  loop = local.loop && var.a\n}\n"
+	locals := "locals {\n  make = var.a && var.b\n  both = local.make && var.b\n  table = { x = var.a }\n  either = var.a || var.b\n  loop = local.loop && var.a\n}\n"
 	source := "  source {\n    content = \"x\"\n  }\n"
 	cases := []struct{ name, block, reason string }{
 		{"plain", "  n = var.a\n" + source, ""},
@@ -207,11 +211,24 @@ func TestWholeBlockEvidence(t *testing.T) {
 		{"a branch in an argument of a block", "  outer {\n    x = var.a ? 1 : 2\n  }\n", reasonWhole + "the argument x is not always evaluated"},
 		{"a core function that picks", "  n = core::coalesce(var.a, var.b)\n", reasonWhole + "the argument n is not always evaluated"},
 		{"an index", "  n = var.a[0]\n", reasonWhole + "the argument n is not always evaluated"},
+		{"a provisioner", "  provisioner \"local-exec\" {\n    command = tostring(parseint(var.a, 10))\n  }\n", reasonWhole + "a provisioner block runs at apply"},
+		{"a provisioner at destroy", "  provisioner \"local-exec\" {\n    when    = destroy\n    command = \"a\"\n  }\n", reasonWhole + "a provisioner block runs at apply"},
+		{"a connection", "  connection {\n    host = var.a\n  }\n", reasonWhole + "a connection block runs at apply"},
+		{"a block of the provider named connection", "  outer {\n    connection {\n      host = var.a\n    }\n  }\n", ""},
+		{"a lifecycle with arguments", "  lifecycle {\n    create_before_destroy = true\n    ignore_changes        = [n]\n  }\n", ""},
+		{"a precondition", "  lifecycle {\n    precondition {\n      condition     = var.a\n      error_message = \"a\"\n    }\n  }\n", reasonWhole + "lifecycle block precondition can run at apply"},
+		{"a postcondition", "  lifecycle {\n    postcondition {\n      condition     = self.n == 1\n      error_message = \"a\"\n    }\n  }\n", reasonWhole + "lifecycle block postcondition can run at apply"},
+		{"timeouts", "  timeouts {\n    create = var.a\n  }\n", ""},
+		{"timeouts with a branch", "  timeouts {\n    create = try(var.a.create, null)\n  }\n", reasonWhole + "the argument create is not always evaluated"},
+		{"a dynamic timeouts block", "  dynamic \"timeouts\" {\n    for_each = var.a\n    content {}\n  }\n", reasonWhole + "it holds a dynamic block timeouts"},
+		{"a block with labels", "  outer \"l\" {\n    x = var.a\n  }\n", ""},
+		{"count made it, a local in both conditions", "  count = local.make && local.both ? 1 : 0\n", ""},
 		{"count with no branch", "  count = 1\n", ""},
 		{"count made it", "  count = var.a && var.b != null ? 1 : 0\n", ""},
 		{"count made it, behind a local", "  count = local.make ? 1 : 0\n", ""},
 		{"count made it, the other side", "  count = var.a ? 0 : 1\n", ""},
 		{"count, the other side of a chain", "  count = var.a && var.b ? 0 : 1\n", reasonWhole + "the argument count is not always evaluated"},
+		{"count, an attribute of a local", "  count = local.table.x ? 1 : 0\n", reasonWhole + "the argument count is not always evaluated"},
 		{"count, either condition", "  count = local.either ? 1 : 0\n", reasonWhole + "the argument count is not always evaluated"},
 		{"count, a local in a cycle", "  count = local.loop ? 1 : 0\n", reasonWhole + "the argument count is not always evaluated"},
 		{"count, both sides make one", "  count = var.a ? 1 : 2\n", reasonWhole + "the argument count is not always evaluated"},
@@ -248,4 +265,17 @@ func TestAddedModuleCallEvidence(t *testing.T) {
 		ok, why, _ := covered(tr, ladder(t, "", cov))
 		checkEvidence(t, tr, ok, why, reason)
 	}
+}
+
+// TestSharedLocalsAreLinear: a local two conditions share is decided once.
+func TestSharedLocalsAreLinear(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	b.WriteString("locals {\n  c0 = var.a\n")
+	for i := 1; i <= 60; i++ {
+		fmt.Fprintf(&b, "  c%d = local.c%d && local.c%d\n", i, i-1, i-1)
+	}
+	b.WriteString("}\n")
+	tr, ok, why := evidence(t, b.String(), b.String()+"resource \"a_b\" \"c\" {\n  count = local.c60 ? 1 : 0\n}\n", "")
+	checkEvidence(t, tr, ok, why, "")
 }

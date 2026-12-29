@@ -112,7 +112,7 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 
 // showsWhole returns why the planned address of a resource, data source or
 // module call the change adds does not show that all of it ran, or "": it
-// holds a dynamic block, or an argument not always evaluated other than the count
+// holds a dynamic block, a block that runs at apply, or an argument not always evaluated other than the count
 // or for_each the planned instance decides.
 func (d *decomposer) showsWhole(h *hclsyntax.Block) string {
 	what := ""
@@ -131,6 +131,11 @@ func (d *decomposer) showsWhole(h *hclsyntax.Block) string {
 			switch {
 			case what != "":
 				return
+			case top && (nb.Type == "provisioner" || nb.Type == "connection"):
+				what = "a " + nb.Type + " block runs at apply"
+			case top && nb.Type == "lifecycle" && len(nb.Body.Blocks) > 0:
+				// A condition not known at plan is checked at apply.
+				what = "lifecycle block " + shortName(nb.Body.Blocks[0].Type) + " can run at apply"
 			case nb.Type == "dynamic":
 				what = "it holds a dynamic block " + shortName(strings.Join(nb.Labels, "."))
 			default:
@@ -172,28 +177,21 @@ func madeShown(v *view, e hclsyntax.Expression) bool {
 	if made == c.FalseResult {
 		return eager(v, c.Condition)
 	}
-	return allTrue(v, c.Condition, map[string]bool{})
+	return allTrue(v, c.Condition)
 }
 
 // allTrue reports a condition whose every part ran when it is true: a chain
 // of && in place or behind a local, of parts always evaluated.
-func allTrue(v *view, e hclsyntax.Expression, seen map[string]bool) bool {
+func allTrue(v *view, e hclsyntax.Expression) bool {
 	switch x := unwrap(e).(type) {
 	case *hclsyntax.BinaryOpExpr:
 		if x.Op == hclsyntax.OpLogicalAnd {
-			return allTrue(v, x.LHS, seen) && allTrue(v, x.RHS, seen)
+			return allTrue(v, x.LHS) && allTrue(v, x.RHS)
 		}
 	case *hclsyntax.ScopeTraversalExpr:
-		if x.Traversal.RootName() != "local" || len(x.Traversal) != 2 || v.unwalked {
-			break
+		if x.Traversal.RootName() == "local" && len(x.Traversal) == 2 {
+			return v.chainLocal(attrName(x.Traversal[1]))
 		}
-		name := attrName(x.Traversal[1])
-		it := v.items["local."+name]
-		if it == nil || seen[name] {
-			return false
-		}
-		seen[name] = true
-		return allTrue(v, it.attr.Expr, seen)
 	}
 	return eager(v, e)
 }
@@ -232,8 +230,9 @@ func (d *decomposer) ran(b, h *exprInfo) bool {
 	if !okB || !okH || form(b.expr) != form(h.expr) {
 		return eager(d.base, b.expr) && eager(d.head, h.expr)
 	}
+	// The bytes of a template's text can be those of an interpolation.
 	same := func(x, y hclsyntax.Expression) bool {
-		return bytes.Equal(x.Range().SliceBytes(b.src), y.Range().SliceBytes(h.src))
+		return fmt.Sprintf("%T", x) == fmt.Sprintf("%T", y) && bytes.Equal(x.Range().SliceBytes(b.src), y.Range().SliceBytes(h.src))
 	}
 	for len(bp) > 0 && len(hp) > 0 && same(bp[0], hp[0]) {
 		bp, hp = bp[1:], hp[1:]
@@ -331,19 +330,25 @@ func eager(v *view, e hclsyntax.Expression) bool {
 	return ok && !slices.ContainsFunc(ps, func(p hclsyntax.Expression) bool { return !eager(v, p) })
 }
 
-// eagerLocal is eager for a local, decided once per view; one still being
-// decided, a cycle, is not.
-func (v *view) eagerLocal(name string) bool {
-	if known, done := v.eager[name]; done {
-		return known
+// eagerLocal is eager for a local and chainLocal is allTrue for one, each
+// decided once per view.
+func (v *view) eagerLocal(name string) bool { return v.decide(v.eager, name, eager) }
+
+func (v *view) chainLocal(name string) bool { return v.decide(v.chain, name, allTrue) }
+
+// decide answers is for the expression of a local and keeps the answer in
+// known. A local still being decided, which is a cycle, is not.
+func (v *view) decide(known map[string]bool, name string, is func(*view, hclsyntax.Expression) bool) bool {
+	if answer, done := known[name]; done {
+		return answer
 	}
 	it := v.items["local."+name]
 	if it == nil || v.unwalked {
 		return false
 	}
-	v.eager[name] = false
-	v.eager[name] = eager(v, it.attr.Expr)
-	return v.eager[name]
+	known[name] = false
+	known[name] = is(v, it.attr.Expr)
+	return known[name]
 }
 
 // neverNull reports an expression that has a value whatever its inputs: a
