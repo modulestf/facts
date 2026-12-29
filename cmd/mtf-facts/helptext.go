@@ -335,10 +335,8 @@ data blocks that no expression reads whole or by path or path_prefix; and
 what replace replaces, what split splits on, what trim, trimprefix and
 trimsuffix remove, and what startswith, endswith and strcontains look for.
 A shell command, a dynamic path, a template that does not parse and a path
-that leaves the tree reach every file. So does a read of a symbolic link. A
-path with a dynamic part after its static text may climb out of it, so it
-reaches every file, or those that end in its literal tail when the tail has
-an extension, as in "${path.module}/files/${var.name}.json".
+that leaves the tree reach every file, and so does a read of a symbolic link.
+Letter case does not count.
 
 When the examples cannot be ranked, fallback says why and every example has
 reason all: unparsed when an HCL file cannot be parsed, dynamic-source when

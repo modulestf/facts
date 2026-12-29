@@ -34,7 +34,7 @@ const (
 
 const (
 	reasonMoved       = "a moved or renamed address needs prior state, so it stays unverifiable"
-	reasonDescription = "a description is not a plain constant string at both revisions; it is not evaluated here, and Terraform refuses one that reads a value or calls a function"
+	reasonDescription = "a description that is not a plain constant string at both revisions is not evaluated, so what the change does is not known"
 	reasonApplyTime   = "a provisioner or connection runs at apply time, which no plan shows, so it stays unverifiable"
 	reasonDataRead    = "a data source is not planned at L3: an unknown argument defers its read to apply, which L1 shows; " +
 		"a deferral by depends_on or by a pending change of a dependency is not modelled, so no claim that the read is not deferred can verify"
@@ -143,7 +143,7 @@ func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit
 			continue
 		}
 		if what := dropped(body, v); what != "" {
-			refuse(e.Path+" holds "+what+", which Terraform refuses", "")
+			refuse(e.Path+" holds "+what+", which is not compared", "")
 			continue
 		}
 		v.files = append(v.files, viewFile{e.Path, body})
@@ -161,8 +161,8 @@ func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit
 	return v, "", ""
 }
 
-// dropped names what a file holds that Terraform refuses and fileItems does
-// not keep, so a change to it would be lost, or "". v counts the
+// dropped names what a file holds that fileItems does not keep, so a change to
+// it would be lost, or "". v counts the
 // required_providers blocks: a module has one.
 func dropped(body *hclsyntax.Body, v *view) string {
 	if len(body.Attributes) > 0 {
@@ -628,9 +628,8 @@ func attrCategory(kind, name string, top bool) (cat string, skip bool) {
 }
 
 // constantString reports an expression constant accepts whose value converts
-// to a string, or none at all. Terraform reads such a description, and refuses
-// any other but a constant for expression or splat, which constant does not
-// evaluate.
+// to a string, or none at all. The classifier evaluates no other description,
+// so it cannot say what one does.
 func constantString(x *exprInfo) bool {
 	if x == nil {
 		return true
@@ -894,7 +893,7 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 			d.add(s)
 		}
 		// Every difference is a trigger, whatever the cases above make of the
-		// group: an empty block, or one Terraform refuses there, has no
+		// group: an empty block has no
 		// argument to name.
 		if len(d.out) == n && canonicalBlocks(bl, bi.src) != canonicalBlocks(hl, hi.src) {
 			s.cat = CatUnclassified

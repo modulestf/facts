@@ -549,8 +549,8 @@ func TestNewBlockWithRefusedDescription(t *testing.T) {
 	}
 }
 
-// TestRefusedShapes: a shape Terraform refuses, or an empty block, that the
-// comparison by argument would drop is a trigger, whichever revision holds it.
+// TestRefusedShapes: a shape that belongs to no compared block, or an empty
+// block, that the comparison by argument would drop is a trigger, whichever revision holds it.
 func TestRefusedShapes(t *testing.T) {
 	const good = "variable \"d\" {\n  type = string\n}\noutput \"o\" {\n  value = 1\n}\nlocals {\n  a = 1\n}\nterraform {\n  required_providers {\n    aws = {\n      source = \"hashicorp/aws\"\n    }\n    random = {\n      source = \"hashicorp/random\"\n    }\n  }\n}\n" +
 		"resource \"aws_s3_bucket\" \"b\" {\n  x {\n    y = 1\n  }\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n"
@@ -583,53 +583,6 @@ func TestRefusedShapes(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// TestIndirectReads: a description edit is not inert when something may read
-// the file through a link or a dynamic path that climbs out of its static
-// text, and stays inert when no such path can end at the file.
-func TestIndirectReads(t *testing.T) {
-	const v = "variable \"p\" {\n  type = string\n}\n"
-	out := func(e string) string { return v + "output \"o\" {\n  value = " + e + "\n}\n" }
-	for name, c := range map[string]struct {
-		extra map[string]string // "->" marks a link
-		inert bool
-	}{
-		"a link to the file":              {map[string]string{"o.tf": out(`file("${path.module}/alias.txt")`), "alias.txt": "->variables.tf"}, false},
-		"through a linked directory":      {map[string]string{"o.tf": out(`file("${path.module}/up/variables.tf")`), "docs/x.txt": "", "up": "->."}, false},
-		"a link nothing reads":            {map[string]string{"o.tf": out(`file("${path.module}/x.txt")`), "x.txt": "", "alias.txt": "->variables.tf"}, true},
-		"a suffix that climbs":            {map[string]string{"o.tf": out(`file("${path.module}/docs/${var.p}")`), "docs/x.txt": ""}, false},
-		"a name part that climbs":         {map[string]string{"o.tf": out(`file("${path.module}/docs/a-${var.p}.tf")`), "docs/x.txt": ""}, false},
-		"a string a provider may read":    {map[string]string{"o.tf": out(`"docs/${var.p}"`), "docs/x.txt": ""}, false},
-		"a tail of another extension":     {map[string]string{"o.tf": out(`file("${path.module}/docs/${var.p}.json")`), "docs/x.json": ""}, true},
-		"an ARN":                          {map[string]string{"o.tf": out(`"arn:aws:iam::aws:policy/${var.p}"`), "docs/x.txt": ""}, true},
-		"a name with a prefix":            {map[string]string{"o.tf": out(`"queue-${var.p}"`), "docs/x.txt": ""}, true},
-		"a namespaced function":           {map[string]string{"o.tf": out(`core::file(var.p)`)}, false},
-		"a namespaced template":           {map[string]string{"o.tf": out(`core::templatefile("${path.module}/t.tpl", {})`), "t.tpl": `${core::file("variables.tf")}`}, false},
-		"a call in a template":            {map[string]string{"o.tf": out(`templatefile("${path.module}/t.tpl", {})`), "t.tpl": `${core::file("variables.tf")}`}, false},
-		"a provider's function":           {map[string]string{"o.tf": out(`provider::x::read("a")`)}, false},
-		"a template string":               {map[string]string{"o.tf": out(`templatestring(var.p, {})`)}, false},
-		"another namespaced function":     {map[string]string{"o.tf": out(`core::upper(var.p)`)}, true},
-		"a template in a template":        {map[string]string{"o.tf": out(`file("${"docs/${var.p}"}")`), "docs/x.txt": ""}, false},
-		"a path in parentheses":           {map[string]string{"o.tf": out(`file(("docs/${var.p}"))`), "docs/x.txt": ""}, false},
-		"the file in another letter case": {map[string]string{"o.tf": out(`file("${path.module}/VARIABLES.tf")`)}, false},
-		"a link in another letter case":   {map[string]string{"o.tf": out(`file("ALIAS.txt")`), "alias.txt": "->variables.tf"}, false},
-		"a backslash path":                {map[string]string{"o.tf": out(`file("docs\\..\\variables.tf")`)}, false},
-		"a dynamic fileset pattern":       {map[string]string{"o.tf": out(`fileset("${path.module}/docs", var.p)`), "docs/x.txt": ""}, false},
-		"a literal fileset":               {map[string]string{"o.tf": out(`fileset("${path.module}/docs", "*.txt")`), "docs/x.txt": ""}, true},
-		"a climbing template beside docs": {map[string]string{"o.tf": out(`templatefile("${path.module}/t/${var.p}.tpl", {})`), "t/x.tpl": "a"}, true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			tree := func(d string) map[string]string {
-				m := maps.Clone(c.extra)
-				m["variables.tf"] = "variable \"d\" {\n  description = \"" + d + "\"\n}\n"
-				return m
-			}
-			if r := runPairLinks(t, tree("a"), tree("b")); r.Inert != c.inert || r.Inert != (len(r.Triggers) == 0) {
-				t.Errorf("inert %v, want %v: %s", r.Inert, c.inert, mustJSON(t, r))
-			}
-		})
 	}
 }
 

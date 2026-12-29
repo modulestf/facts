@@ -205,10 +205,8 @@ func TestNativeTestFileInert(t *testing.T) {
 			with("tests/a.tftest.hcl", run, "locals {\n  name = \"ex-${basename(path.cwd)}\"\n}\n"), true},
 		"a wildcard fileset": {map[string]string{"main.tf": "locals {\n  a = fileset(\"${path.module}/test*\", \"*.hcl\")\n}\n"},
 			with("tests/a.tftest.hcl", run, "locals {\n  a = fileset(\"${path.module}/test*\", \"*.hcl\")\n}\n"), false},
-		"a document a dynamic site may climb to": {with("README.md", "a", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"),
-			with("README.md", "b", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), false},
-		"a document beside a dynamic site of another extension": {with("README.md", "a", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}.json\")\n}\n"),
-			with("README.md", "b", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}.json\")\n}\n"), true},
+		"a document beside a dynamic site": {with("README.md", "a", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"),
+			with("README.md", "b", "variable \"f\" {}\nlocals {\n  a = file(\"${path.module}/fixtures/${var.f}\")\n}\n"), true},
 		"any read function": {with("tests/a.tftest.hcl", run, "locals {\n  a = file(\"${path.module}/fixtures/a\")\n}\n"),
 			with("tests/a.tftest.hcl", run+"# c\n", "locals {\n  a = file(\"${path.module}/fixtures/a\")\n}\n"), false},
 	} {

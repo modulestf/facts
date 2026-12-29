@@ -74,11 +74,6 @@ type ReadSite struct {
 	Dir    string // the directory of the module that holds the site
 	Text   string
 	Exact  bool
-	// climbs is set when a dynamic part follows the static text, so its value
-	// may hold ".." and leave it; tail is the literal text the path ends in.
-	climbs bool
-	tail   string
-	plain  bool // no read function or attribute, and no path.* anchor
 }
 
 // readFuncs are the functions whose first argument is a path they read.
@@ -152,15 +147,11 @@ func ReadSites(t *Tree, lim Limits) (sites []ReadSite, complete bool, err error)
 	if sites, complete, err = keepHeld(t, sites, held, uses, refs, lim); !complete {
 		return nil, false, err
 	}
-	roots := exampleRoots(t)
-	if err := settleClimbs(t, sites, roots, lim); err != nil {
-		return nil, false, err
-	}
 	sites, err = templateSites(t, sites, lim)
 	if err != nil {
 		return nil, false, err
 	}
-	links, err := linkSites(t, sites, roots, lim)
+	links, err := linkSites(t, sites, lim)
 	if err != nil {
 		return nil, false, err
 	}
@@ -199,7 +190,7 @@ func templateSites(t *Tree, sites []ReadSite, lim Limits) ([]ReadSite, error) {
 	roots := exampleRoots(t)
 	n := len(sites)
 	for _, call := range sites[:n] {
-		if call.Kind != "templatefile" || call.anyFile() {
+		if call.Kind != "templatefile" || call.Anchor == AnchorNone {
 			continue
 		}
 		for _, p := range t.Paths {
@@ -530,7 +521,7 @@ func (s *siteScan) expr(e hclsyntax.Expression) {
 			}
 		case *hclsyntax.FunctionCallExpr:
 			s.call(x)
-			if i, ok := goneArg[strings.TrimPrefix(x.Name, "core::")]; ok && i < len(x.Args) {
+			if i, ok := goneArg[x.Name]; ok && i < len(x.Args) {
 				gone[x.Args[i]] = true
 			}
 		case *hclsyntax.TemplateExpr:
@@ -553,49 +544,32 @@ func (s *siteScan) expr(e hclsyntax.Expression) {
 	})
 }
 
-// call adds what a function call reads: the path of a function in readFuncs,
-// by its plain name or in the core:: namespace, or any file for a call that
-// may read one the scan cannot name, which is a provider's function, a
-// template given as a string, and a path or pattern it does not read as plain
-// text.
+// call adds the read site of a call of a function in readFuncs, by its plain
+// name or in the core:: namespace.
 func (s *siteScan) call(x *hclsyntax.FunctionCallExpr) {
-	name := strings.TrimPrefix(x.Name, "core::")
-	switch {
-	case strings.Contains(name, "::"), name == "templatestring", readFuncs[name] && !plainPaths(name, x.Args):
-		s.sites = append(s.sites, ReadSite{File: s.file, Line: x.NameRange.Start.Line, Kind: name, Anchor: AnchorNone, Dir: s.dir})
-	case readFuncs[name]:
+	if name := strings.TrimPrefix(x.Name, "core::"); readFuncs[name] && len(x.Args) > 0 {
 		s.add(name, x.Args[0], true)
 	}
 }
 
-// plainPaths reports the arguments of a read function whose text the scan can
-// compare with the paths of the tree: printable ASCII with no backslash, and
-// for fileset no wildcard in the directory and a literal pattern that does not
-// leave it.
-func plainPaths(name string, args []hclsyntax.Expression) bool {
-	if len(args) == 0 {
-		return false
-	}
-	text := func(e hclsyntax.Expression) (string, bool) {
-		all, literal := "", true
-		for i, p := range pathParts(e) {
-			all += p.text
-			literal = literal && (p.literal || i == 0 && p.anchor != "")
+// linkSites returns a site that may read any file for each symbolic link one
+// of sites may read, or read through: the link stands for another file.
+func linkSites(t *Tree, sites []ReadSite, lim Limits) ([]ReadSite, error) {
+	roots := exampleRoots(t)
+	var out []ReadSite
+	for _, p := range t.Paths {
+		if t.Entries[p].Kind != KindSymlink {
+			continue
 		}
-		return all, literal
+		if err := lim.expired(); err != nil {
+			return nil, err
+		}
+		if i := slices.IndexFunc(sites, func(s ReadSite) bool { return s.ReachesDir(p, roots) }); i >= 0 {
+			s := sites[i]
+			out = append(out, ReadSite{File: s.File, Line: s.Line, Kind: "link", Anchor: AnchorNone, Dir: s.Dir})
+		}
 	}
-	dir, _ := text(args[0])
-	if strings.ContainsFunc(dir, func(r rune) bool { return r < 0x20 || r > 0x7e || r == '\\' }) {
-		return false
-	}
-	if name != "fileset" {
-		return true
-	}
-	if len(args) != 2 || strings.ContainsAny(dir, "*?[{") {
-		return false
-	}
-	pattern, literal := text(args[1])
-	return literal && !strings.Contains(pattern, "..")
+	return out, nil
 }
 
 // goneArg is, by built-in function, the index of the argument whose text
@@ -620,151 +594,44 @@ func (s *siteScan) add(kind string, e hclsyntax.Expression, read bool) {
 	case !read && anchor == AnchorRoot && exact && path.Clean(text) == ".":
 		return // an empty or "." string, as in a default of "", reads nothing by itself
 	}
-	climbs, tail, anchored := dynamicTail(e)
 	s.sites = append(s.sites, ReadSite{File: s.file, Line: e.Range().Start.Line, Kind: kind, Anchor: anchor,
-		Dir: s.dir, Text: text, Exact: exact, climbs: climbs, tail: tail, plain: !read && !anchored})
-}
-
-// dynamicTail reports whether the path e is has a dynamic part after its
-// anchor, the literal text after the last one, and whether it starts with
-// path.module, path.root or path.cwd.
-func dynamicTail(e hclsyntax.Expression) (dynamic bool, tail string, anchored bool) {
-	for i, p := range pathParts(e) {
-		switch {
-		case i == 0 && p.anchor != "":
-			anchored = true
-		case p.literal:
-			tail += p.text
-		default:
-			dynamic, tail = true, ""
-		}
-	}
-	return dynamic, tail, anchored
-}
-
-// tailName is the lower case text the last name of a climbing path ends in,
-// or "" when that text rules no file out: it has no extension, so the path
-// may be any directory, or it holds a wildcard or a "..".
-func (s ReadSite) tailName() string {
-	name := strings.ToLower(s.tail[strings.LastIndex(s.tail, "/")+1:])
-	if strings.ContainsAny(name, `*?[{\`) || strings.Trim(path.Ext(name), ".") == "" {
-		return ""
-	}
-	return name
-}
-
-// anyFile reports a site that may read every file.
-func (s ReadSite) anyFile() bool { return s.Anchor == AnchorNone || s.climbs && s.tailName() == "" }
-
-// climbsTo reports whether the dynamic part of the site may lead to p: p, or
-// a directory that holds it, ends in the site's literal tail.
-func (s ReadSite) climbsTo(p string) bool {
-	if !s.climbs {
-		return false
-	}
-	name := s.tailName()
-	for q := strings.ToLower(p); q != "."; q = path.Dir(q) {
-		if strings.HasSuffix(q, name) {
-			return true
-		}
-	}
-	return false
-}
-
-// settleClimbs clears climbs on a plain string, such as an ARN, whose static
-// text starts no directory of the tree: a path that climbs must first enter
-// one.
-func settleClimbs(t *Tree, sites []ReadSite, roots []string, lim Limits) error {
-	for i := range sites {
-		if err := lim.expired(); err != nil {
-			return err
-		}
-		if s := &sites[i]; s.climbs && s.plain {
-			s.climbs = slices.ContainsFunc(roots, func(r string) bool {
-				full := strings.ToLower(path.Join(r, s.Text))
-				for d := range t.Dirs {
-					if d != "." && strings.HasPrefix(strings.ToLower(d), full) {
-						return true
-					}
-				}
-				return false
-			})
-		}
-	}
-	return nil
-}
-
-// linkSites returns a site that may read any file for each symbolic link a
-// site may read, or read through: the link stands for another file.
-func linkSites(t *Tree, sites []ReadSite, roots []string, lim Limits) ([]ReadSite, error) {
-	var out []ReadSite
-	for _, p := range t.Paths {
-		if t.Entries[p].Kind != KindSymlink {
-			continue
-		}
-		if err := lim.expired(); err != nil {
-			return nil, err
-		}
-		if i := slices.IndexFunc(sites, func(s ReadSite) bool { return s.ReachesDir(p, roots) }); i >= 0 {
-			s := sites[i]
-			out = append(out, ReadSite{File: s.File, Line: s.Line, Kind: "link", Anchor: AnchorNone, Dir: s.Dir})
-		}
-	}
-	return out, nil
+		Dir: s.dir, Text: text, Exact: exact})
 }
 
 // staticPath returns the anchor of the path e is, the static text after it
 // up to its first dynamic part, and whether there is no dynamic part.
 func staticPath(e hclsyntax.Expression) (anchor, text string, exact bool) {
-	parts := pathParts(e)
-	anchor = AnchorRoot
-	for i, p := range parts {
-		switch {
-		case i == 0 && p.anchor != "":
-			if anchor = p.anchor; len(parts) == 1 {
-				return anchor, "", false // a directory: whatever is under it
-			}
-		case p.literal:
-			text += p.text
-		case i == 0:
-			return AnchorNone, "", false
-		default:
-			return anchor, text, false
-		}
-	}
-	return anchor, text, true
-}
-
-// pathPart is one part of a string: literal text, a path.module, path.root or
-// path.cwd reference, or anything else, which is dynamic.
-type pathPart struct {
-	literal bool
-	text    string
-	anchor  string
-}
-
-// pathParts splits a string expression into its parts, through templates in
-// templates and parentheses, so every reader of a path sees the same ones.
-func pathParts(e hclsyntax.Expression) []pathPart {
 	switch x := e.(type) {
 	case *hclsyntax.TemplateWrapExpr:
-		return pathParts(x.Wrapped)
-	case *hclsyntax.ParenthesesExpr:
-		return pathParts(x.Expression)
-	case *hclsyntax.TemplateExpr:
-		var out []pathPart
-		for _, p := range x.Parts {
-			out = append(out, pathParts(p)...)
-		}
-		return out
+		return staticPath(x.Wrapped)
 	case *hclsyntax.LiteralValueExpr:
 		if x.Val.Type() == cty.String && x.Val.IsKnown() && !x.Val.IsNull() {
-			return []pathPart{{literal: true, text: x.Val.AsString()}}
+			return AnchorRoot, x.Val.AsString(), true
 		}
 	case *hclsyntax.ScopeTraversalExpr:
-		return []pathPart{{anchor: pathAnchor(x)}}
+		if a := pathAnchor(x); a != "" {
+			return a, "", false // a directory: whatever is under it
+		}
+	case *hclsyntax.TemplateExpr:
+		var b strings.Builder
+		anchor = AnchorRoot
+		for i, p := range x.Parts {
+			if lit, ok := p.(*hclsyntax.LiteralValueExpr); ok && lit.Val.Type() == cty.String && lit.Val.IsKnown() && !lit.Val.IsNull() {
+				b.WriteString(lit.Val.AsString())
+				continue
+			}
+			if tr, ok := p.(*hclsyntax.ScopeTraversalExpr); ok && i == 0 && pathAnchor(tr) != "" {
+				anchor = pathAnchor(tr)
+				continue
+			}
+			if i == 0 {
+				return AnchorNone, "", false
+			}
+			return anchor, b.String(), false
+		}
+		return anchor, b.String(), true
 	}
-	return []pathPart{{}}
+	return AnchorNone, "", false
 }
 
 // pathAnchor returns the anchor of path.module, path.root or path.cwd, or "".
@@ -791,9 +658,6 @@ func pathAnchor(x *hclsyntax.ScopeTraversalExpr) string {
 func (s ReadSite) Reaches(p string, roots []string) bool {
 	p = strings.ToLower(p)
 	bases := roots
-	if s.climbsTo(p) {
-		return true
-	}
 	switch s.Anchor {
 	case AnchorNone:
 		return true
