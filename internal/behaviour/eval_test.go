@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modulestf/facts/internal/facts"
 )
@@ -1066,24 +1065,28 @@ func TestOnlyL2HasAReason(t *testing.T) {
 	}
 }
 
-// TestCanonicalHugeNumber: a number of a ladder record is not printed in full.
-func TestCanonicalHugeNumber(t *testing.T) {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for _, s := range []string{"1e300000000", "1e-300000000", "[1e300000000]"} {
-			if _, err := canonical([]byte(s)); err != nil {
-				t.Errorf("%s: %v", s, err)
+// TestCanonicalNumber: spellings of one number are equal, and two numbers
+// never are, however large, small or long, and none is printed in full.
+func TestCanonicalNumber(t *testing.T) {
+	t.Parallel()
+	long := "1." + strings.Repeat("3", 100)
+	for _, same := range [][]string{
+		{"1", "1.0", "1e0", "10e-1", "0.1E+1", "0.001e3"}, {"0", "-0", "0.0", "0e5", "0e999999999999"},
+		{"-120", "-1.2e2", "-1200e-1"}, {"1e300000000", "10e299999999"}, {long, long + "0"},
+	} {
+		for _, s := range same {
+			if !jsonEqual(json.RawMessage(same[0]), json.RawMessage(s)) {
+				t.Errorf("%s and %s differ", same[0], s)
 			}
 		}
-		a, _ := canonical([]byte("1.0"))
-		if b, _ := canonical([]byte("1e0")); a != b {
-			t.Errorf("1.0 is %v and 1e0 is %v", a, b)
+	}
+	other := []string{"0", "1", "-1", "10", "1e999999999", "2e999999999", "1e-999999999", "2e-999999999", "1e99999999999", "2e99999999999",
+		"1e-99999999999", "-1e999999999", long + "1", long + "2", `"1"`, `"1e0"`}
+	for i, a := range other {
+		for _, b := range other[i+1:] {
+			if jsonEqual(json.RawMessage(a), json.RawMessage(b)) {
+				t.Errorf("%s and %s are equal", a, b)
+			}
 		}
-	}()
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the number was printed")
 	}
 }

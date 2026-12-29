@@ -46,6 +46,7 @@ func TestStructuralSourceBounded(t *testing.T) {
 	for name, src := range map[string]string{
 		"nested for directives": strings.Repeat(loop, 12) + "x" + strings.Repeat("%{endfor}", 12),
 		"a printed number":      "${1e300000000}",
+		"a printed product":     "${1e250*1e250}",
 	} {
 		t.Run(name, func(t *testing.T) {
 			// The comment is the source the text read passes.

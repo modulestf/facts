@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"path"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -802,19 +802,10 @@ func canonical(raw json.RawMessage) (any, error) {
 	return canon(v), nil
 }
 
-// maxCanonBits bounds the binary exponent of a number canon rewrites.
-const maxCanonBits = 1 << 14
-
 func canon(v any) any {
 	switch x := v.(type) {
 	case json.Number:
-		// big.Float keeps a huge exponent cheap, where big.Rat would expand it,
-		// but its text costs work in the exponent: past maxCanonBits a number
-		// keeps the text it has, so two spellings of one compare as different.
-		if f, ok := new(big.Float).SetPrec(256).SetString(x.String()); ok && max(f.MantExp(nil), -f.MantExp(nil)) <= maxCanonBits {
-			return number(f.Text('g', 70))
-		}
-		return number(x.String())
+		return canonNumber(x.String())
 	case []any:
 		for i := range x {
 			x[i] = canon(x[i])
@@ -829,3 +820,32 @@ func canon(v any) any {
 
 // number is a canonical JSON number, apart from any string.
 type number string
+
+// canonNumber writes a JSON number as its digits without outer zeros and a
+// power of ten, so two spellings of one value are equal and two values never
+// are. It works on the text: a conversion would round, or give infinity or
+// zero for an exponent out of its range. A number whose exponent does not fit
+// is kept as written.
+func canonNumber(s string) number {
+	digits, exponent, _ := strings.Cut(strings.ToLower(s), "e")
+	digits, negative := strings.CutPrefix(digits, "-")
+	whole, fraction, _ := strings.Cut(digits, ".")
+	digits = strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return "0"
+	}
+	power := int64(0)
+	if exponent != "" {
+		var err error
+		if power, err = strconv.ParseInt(exponent, 10, 32); err != nil {
+			return number(s)
+		}
+	}
+	short := strings.TrimRight(digits, "0")
+	power += int64(len(digits) - len(short) - len(fraction))
+	sign := ""
+	if negative {
+		sign = "-"
+	}
+	return number(sign + short + "e" + strconv.FormatInt(power, 10))
+}

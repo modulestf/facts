@@ -627,14 +627,14 @@ func attrCategory(kind, name string, top bool) (cat string, skip bool) {
 	return "", false
 }
 
-// constantString reports an expression constant accepts whose value converts
+// constantString reports an expression facts.Constant accepts whose value converts
 // to a string, or none at all: the subset of descriptions the classifier
 // supports. It cannot say what any other does.
 func constantString(x *exprInfo) bool {
 	if x == nil {
 		return true
 	}
-	v, ok := constant(x.expr, x.src)
+	v, ok := facts.Constant(x.expr)
 	if !ok || v.IsNull() {
 		return false
 	}

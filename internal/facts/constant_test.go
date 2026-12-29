@@ -1,6 +1,7 @@
 package facts
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -11,21 +12,26 @@ import (
 )
 
 // evalBombs are expressions the evaluator would take minutes or gigabytes
-// for.
+// for. Constant refuses each by its syntax.
 var evalBombs = map[string]string{
 	"nested for directives":  `"` + strings.Repeat("%{for i in [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}", 12) + "x" + strings.Repeat("%{endfor}", 12) + `"`,
 	"nested for expressions": strings.Repeat("[for i in [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1] : ", 12) + "1" + strings.Repeat("]", 12),
-	"a printed number":       `"a${1e300000000}"`,
-	"a printed small number": `"a${1e-300000000}"`,
-	"a printed product":      `"a${` + strings.Repeat("1e300*", 20000) + `1}"`,
-	"a remainder":            `1e300000000 % 7`,
+	"a printed product":      `"a${` + strings.Repeat("1e250*", 20000) + `1}"`,
 	"a negated string":       `"a${-"1e300000000"}"`,
 	"a string in a sum":      `"a${"1e300000000" + 0}"`,
 	"a string in a product":  `"a${"1e30000000" * 1}"`,
 	"a joined product":       `"a${"1e3000${"0000"}" * 1}"`,
 	"a joined string":        `"a${-"1e3${"00000000"}"}"`,
-	"an index":               `"a${{}[1e300000000]}"`,
 	"nested if directives":   `"` + strings.Repeat("%{if true}", 5000) + strings.Repeat("x", 1<<20) + strings.Repeat("%{endif}", 5000) + `"`,
+}
+
+// numberBombs would hang the evaluator too. The parser limits refuse a file
+// that holds one, so Constant never sees it.
+var numberBombs = map[string]string{
+	"a printed number":       `"a${1e300000000}"`,
+	"a printed small number": `"a${1e-300000000}"`,
+	"a remainder":            `1e300000000 % 7`,
+	"an index":               `"a${{}[1e300000000]}"`,
 }
 
 // notEvaluated fails the test when f takes longer than an evaluation of a literal
@@ -57,10 +63,11 @@ func TestConstant(t *testing.T) {
 		`"a${"b"}"`: true, `"${"b"}"`: true, `"$${x}"`: true, `"n${10}"`: true, "<<-EOT\n  a\nEOT\n": true,
 		`["a", 1]`: true, `{ a = 1, "b" = [2], ("c") = 3 }`: true,
 		`var.a`: false, `"${var.a}"`: false, `upper("a")`: false, `[var.a]`: false, `{ (var.a) = 1 }`: false,
-		`[for i in [1] : i]`: false, `[1][*]`: false, `1 + 1`: true, `true ? 1 : 2`: true, `"%{if true}a%{endif}"`: true, `[1][0]`: false, `{ a = 1 }.a`: false, `-"a"`: false,
-		`1e300`: true, `1e309`: false, `1e-309`: false, `"a" == "b" ? 1 : 2`: true, `"1" + 1`: false, `-(1 + 2) * 3`: true,
-		`"%{if true}a%{if false}b%{endif}%{endif}"`: true, `"12e45678"`: true,
-		`1e999999999`: false, `-1e999999999`: false, `[1e999999999]`: false,
+		`[for i in [1] : i]`: false, `[1][*]`: false, `[1][0]`: false, `{ a = 1 }.a`: false,
+		`true ? 1 : 2`: true, `"a" == "b" ? 1 : 2`: true, `1 != 2`: true, `"%{if true}a%{endif}"`: true,
+		`"%{if true}a%{if false}b%{endif}%{endif}"`: true, `"12e45678"`: true, `-1e250`: true,
+		`1 + 1`: false, `2 * 3`: false, `1 / 3`: false, `7 % 2`: false, `1 < 2`: false, `true && true`: false,
+		`-(1)`: false, `- -1`: false, `-"1"`: false, `-true`: false,
 	} {
 		if _, ok := Constant(parseTestExpr(t, src)); ok != want {
 			t.Errorf("Constant(%s) is %v, want %v", src, ok, want)
@@ -90,13 +97,6 @@ func TestTypeConstraint(t *testing.T) {
 			t.Errorf("TypeConstraint(%s) is %v, want %v", src, ok, want)
 		}
 	}
-	// One budget for all the defaults: each here is within the limits.
-	many := func(n int) hclsyntax.Expression {
-		return parseTestExpr(t, "object({\n"+strings.Repeat("a = optional(string, \"a${1e300}\")\n", n)+"})")
-	}
-	if !boundedDefaults(many(100)) || boundedDefaults(many(3000)) {
-		t.Error("want 100 defaults within the budget and 3000 over it")
-	}
 	for name, src := range evalBombs {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -120,7 +120,9 @@ func TestLintBoundedEvaluation(t *testing.T) {
 			"\n    condition {\n      test     = " + value + "\n      variable = \"aws:x\"\n      values   = [" + value + "]\n    }\n  }\n}\n"}
 	}
 	base := tree(`">= 1.0"`, "1", `"a"`)
-	for name, src := range evalBombs {
+	bombs := maps.Clone(evalBombs)
+	maps.Copy(bombs, numberBombs)
+	for name, src := range bombs {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			b, h := writeTree(t, base), writeTree(t, tree(src, src, src))
@@ -135,16 +137,17 @@ func TestLintBoundedEvaluation(t *testing.T) {
 	}
 }
 
-// TestHugeNumberRefused: a file that holds a number over the limit is over a
+// TestLongNumberRefused: a file that holds a number over the limit is over a
 // parser limit for every reader, on the path that lexes and on the one that
 // does not, and text that only looks like one is not.
-func TestHugeNumberRefused(t *testing.T) {
+func TestLongNumberRefused(t *testing.T) {
 	t.Parallel()
 	for src, want := range map[string]bool{
-		"a = 1e300000000\n": true, "a = x[1e300000000]\n": true, "a = 1E+309\n": true, "a = 1e-300000000\n": true,
-		"a = \"${1e300000000}\"\n": true, "a = " + strings.Repeat("9", 400) + "\n": true, "a = 1e99999999999999999999\n": true,
-		"a = 1e300\n": false, "a = \"12e45678\" # 1e300000000\n": false, "a = \"" + strings.Repeat("9", 400) + "\"\n": false,
-		"a = 0.0001e100\n": false,
+		"a = 1e300000000\n": true, "a = x[1e300000000]\n": true, "a = 1E+300\n": true, "a = 1e-300\n": true, "a = 1.e300\n": true,
+		"a = \"${1e300000000}\"\n": true, "a = 1e99999999999999999999\n": true, "a = 1e-9223372036854775808\n": true,
+		"a = " + strings.Repeat("9", 301) + "\n": true, "a = " + strings.Repeat("9", 250) + "e99\n": true, "a = 0." + strings.Repeat("0", 299) + "\n": true,
+		"a = 1e299\n": false, "a = 1e-299\n": false, "a = " + strings.Repeat("9", 300) + "\n": false, "a = " + strings.Repeat("9", 201) + "e99\n": false,
+		"a = \"12e45678\" # 1e300000000\n": false, "a = \"" + strings.Repeat("9", 400) + "\"\n": false, "a = x1e300\n": false,
 	} {
 		_, err := ParseBodyOnly("main.tf", []byte(src), DefaultLimits)
 		if got := err != nil && IsLimitError(err); got != want {
@@ -164,26 +167,51 @@ func TestAddressMoveOfUnknownInstance(t *testing.T) {
 		return "resource \"aws_s3_bucket\" \"" + name + "\" {\n  for_each = " + keys + "\n}\n"
 	}
 	move := func(from, to string) string { return "moved {\n  from = " + from + "\n  to   = " + to + "\n}\n" }
+	const child = "module \"child\" {\n  source = \"./child\"\n}\n"
+	const known = `toset(["a"])`
+	z := res("z", `toset(["b"])`)
 	whole := move("aws_s3_bucket.x", "aws_s3_bucket.y")
-	for _, keys := range []string{`{ for k in ["a"] : k => k }`, "var.keys"} {
-		for name, c := range map[string]struct {
-			head string
-			lost bool
-		}{
-			"the whole address alone": {res("y", keys) + whole, false},
-			"beside one instance": {res("y", keys) + res("z", `toset(["b"])`) + whole +
-				move(`aws_s3_bucket.x["a"]`, `aws_s3_bucket.z["absent"]`), true},
-			"beside another address": {res("y", keys) + res("z", `toset(["b"])`) + whole +
-				move(`aws_s3_bucket.xy["a"]`, `aws_s3_bucket.z["b"]`), false},
-		} {
-			r, err := Run(Options{Head: writeTree(t, map[string]string{"main.tf": c.head}),
-				Base: writeTree(t, map[string]string{"main.tf": res("x", keys)}), ProfileDir: testProfile, Limits: DefaultLimits})
+	inChild := move("aws_s3_bucket.x", "module.child.aws_s3_bucket.y")
+	lostOne := move(`aws_s3_bucket.x["a"]`, `aws_s3_bucket.z["absent"]`)
+	for _, c := range []struct {
+		name string
+		keys []string
+		base string // beside the resource x
+		head string // KEYS is the repetition of x
+		lost bool
+	}{
+		{"the whole address alone", []string{known, "for", "var"}, "", res("y", "KEYS") + whole, false},
+		{"beside one instance", []string{known, "for", "var"}, "", res("y", "KEYS") + z + whole + lostOne, true},
+		{"beside another address", []string{known, "for", "var"}, "", res("y", "KEYS") + z + whole +
+			move(`aws_s3_bucket.xy["a"]`, `aws_s3_bucket.z["b"]`), false},
+		{"into a module alone", []string{known, "for", "var"}, "", child + inChild, false},
+		{"into a module, beside one instance", []string{known, "for", "var"}, "", child + z + inChild + lostOne, true},
+		{"to one instance, beside one instance", []string{"for", "var"}, "", res("y", known) + z +
+			move("aws_s3_bucket.x", `aws_s3_bucket.y["a"]`) + lostOne, true},
+		{"the address stays, one instance goes", []string{known, "for", "var"}, "", res("x", "KEYS") + z + lostOne, true},
+		{"the address stays, one instance went before", []string{known, "for", "var"}, z + lostOne, res("x", "KEYS") + z + lostOne, false},
+		{"the address stays", []string{known, "for", "var"}, "", res("x", "KEYS") + z, false},
+	} {
+		for _, keys := range c.keys {
+			switch keys {
+			case "for":
+				keys = `{ for k in ["a"] : k => k }`
+			case "var":
+				keys = "var.keys"
+			}
+			files := func(src string) map[string]string {
+				return map[string]string{"main.tf": strings.ReplaceAll(src, "KEYS", keys), "child/main.tf": res("y", keys)}
+			}
+			r, err := Run(Options{Head: writeTree(t, files(c.head)), Base: writeTree(t, files(res("x", keys)+c.base)),
+				ProfileDir: testProfile, Limits: DefaultLimits})
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := slices.ContainsFunc(r.Candidates, func(c Candidate) bool { return c.RuleID == "compat.resource-address-changed" })
+			got := slices.ContainsFunc(r.Candidates, func(c Candidate) bool {
+				return c.RuleID == "compat.resource-address-changed" && c.File == "main.tf"
+			})
 			if got != c.lost {
-				t.Errorf("%s, keys %s: candidate %v, want %v", name, keys, got, c.lost)
+				t.Errorf("%s, keys %s: candidate %v, want %v", c.name, keys, got, c.lost)
 			}
 		}
 	}

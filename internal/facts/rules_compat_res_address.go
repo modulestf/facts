@@ -293,8 +293,13 @@ func (m addressMoves) movesInstance(addr string) bool {
 // head lacks or declares twice, a module call the head lacks or declares
 // twice, a target of the other kind (a resource moved to a module call, or
 // a module call to a resource), a broken chain (see follow) and keys that
-// are not static leave it without one.
+// are not static leave it without one. With base keys that are not known, a
+// move of one instance leaves the whole address without one, wherever the rest
+// goes: that instance may be any of them.
 func (m addressMoves) placed(b *addrBlock, k string, bKeysOK bool) (ok bool, mv *Moved) {
+	if !bKeysOK && m.movesInstance(b.addr) {
+		return false, m.from[b.addr]
+	}
 	if to, mv, broken := m.follow(b.addr + k); k != "" && mv != nil {
 		t, key, _ := m.split(to)
 		if broken || t == nil || m.headDup[t.addr] || otherKind(b, t) {
@@ -331,9 +336,7 @@ func (m addressMoves) placed(b *addrBlock, k string, bKeysOK bool) (ok bool, mv 
 			keys, kok := instanceKeys(t.body)
 			return bKeysOK && k == "" && kok && keyFits(key, keys), mv
 		case !bKeysOK:
-			// The same repetition gives the same instances, but which of them
-			// a move of one instance takes elsewhere is not known.
-			return !m.movesInstance(b.addr) && modeText(repetition(b.body)) == modeText(repetition(t.body)), mv
+			return modeText(repetition(b.body)) == modeText(repetition(t.body)), mv
 		}
 		keys, kok := instanceKeys(t.body)
 		return kok && keyFits(k, keys), mv
@@ -384,6 +387,13 @@ func checkResourceAddressChanged(a *Area) Result {
 			movedTo[t.addr] = true
 		}
 	}
+	// The moves the change adds: one the base has was applied before it.
+	newMoves := addressMoves{from: maps.Clone(moves.from)}
+	for _, m := range a.Base.Moved {
+		if n := newMoves.from[m.FromAddr]; n != nil && n.ToAddr == m.ToAddr {
+			delete(newMoves.from, m.FromAddr)
+		}
+	}
 	removedBlock := map[string]*Removed{}
 	for i := range a.Head.Removed {
 		if r := &a.Head.Removed[i]; r.FromAddr != "" && removedBlock[r.FromAddr] == nil {
@@ -408,7 +418,7 @@ func checkResourceAddressChanged(a *Area) Result {
 		// An address declared twice at either revision has no one set of
 		// instances, so it is a candidate whatever the block order.
 		dup := baseDup[addr] || headDup[addr]
-		if !dup && h != nil && modeText(repetition(b.body)) == modeText(repetition(h.body)) {
+		if !dup && h != nil && !newMoves.movesInstance(addr) && modeText(repetition(b.body)) == modeText(repetition(h.body)) {
 			continue // the same address and the same repetition give the same instances
 		}
 		bKeys, bOK := instanceKeys(b.body)
