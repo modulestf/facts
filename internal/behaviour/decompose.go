@@ -674,7 +674,7 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 			// The same expression once each revision's locals are in place
 			// is known or unknown alike.
 			if bx != nil && hx != nil {
-				if ib, ih := inlinePair([2]*view{d.base, d.head}, bx, hx); ib.key() == ih.key() {
+				if ib, ih, _ := inlinePair([2]*view{d.base, d.head}, bx, hx); ib.key() == ih.key() {
 					break
 				}
 			}

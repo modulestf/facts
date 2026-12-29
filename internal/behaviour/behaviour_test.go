@@ -1070,11 +1070,11 @@ func TestRefStatesBuildable(t *testing.T) {
 func TestCasesCountAndEach(t *testing.T) {
 	c := &classifier{}
 	both := Trigger{ContextualRefDetails: []RefDetail{{Text: "count.index", Kind: "count"}, {Text: "each.key", Kind: "each"}}}
-	if cs, why := c.cases(both, "."); len(cs) != 0 || why != "count.index and each.key in one expression" {
+	if cs, why := c.cases(both, ".", false); len(cs) != 0 || why != "count.index and each.key in one expression" {
 		t.Errorf("both: %d cases, %q", len(cs), why)
 	}
 	for _, d := range both.ContextualRefDetails {
-		if cs, why := c.cases(Trigger{ContextualRefDetails: []RefDetail{d}}, "."); len(cs) != 2 || why != "" {
+		if cs, why := c.cases(Trigger{ContextualRefDetails: []RefDetail{d}}, ".", false); len(cs) != 2 || why != "" {
 			t.Errorf("%s alone: %d cases, %q", d.Text, len(cs), why)
 		}
 	}

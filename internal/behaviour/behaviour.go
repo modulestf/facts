@@ -432,12 +432,13 @@ func (c *classifier) trigger(s spec) Trigger {
 	reason := s.reason
 	t.Limit = s.limit
 	v := c.views[path.Dir(s.file)]
+	inlined := false
 	// The L1 sweep evaluates the expression by itself, so its locals are put
 	// in place. Every level gets the same text: triggers of one change merge
 	// by it. An added or removed argument keeps its text as written, and so
 	// does a nested dynamic block, whose iterator may be named local.
 	if !s.baseAbsent && !s.headAbsent && (s.cat != CatDynamic || s.forEachOnly) {
-		s.b, s.h = inlinePair(v, s.b, s.h)
+		s.b, s.h, inlined = inlinePair(v, s.b, s.h)
 	}
 	var okB, okH bool
 	t.BaseExpr, okB = capped(s.b)
@@ -477,7 +478,7 @@ func (c *classifier) trigger(s spec) Trigger {
 			reason = cmp.Or(reason, fmt.Sprintf("an expression is over %d bytes and is left out", maxExprBytes))
 		}
 		var why string
-		if t.Cases, why = c.cases(t, path.Dir(s.file), s.b, s.h); why != "" {
+		if t.Cases, why = c.cases(t, path.Dir(s.file), inlined, s.b, s.h); why != "" {
 			reason = strings.TrimPrefix(reason+"; "+why, "; ")
 			if strings.HasSuffix(why, noInputStates) {
 				t.Limit = LimitNoInputStates

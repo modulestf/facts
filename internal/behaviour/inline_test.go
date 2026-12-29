@@ -311,3 +311,86 @@ func TestInlineLocalsForEachOnly(t *testing.T) {
 		t.Errorf("for_each only %v, head %s", tr.ForEachOnly, str(tr.HeadExpr))
 	}
 }
+
+// A change that only two inputs together show is swept over their
+// combinations, or not at all.
+func TestInlineLocalsTwoInputs(t *testing.T) {
+	t.Parallel()
+	const vars = "variable \"env\" {\n  type = string\n}\nvariable \"region\" {\n  type = string\n}\n"
+	mod := func(locals, v string) map[string]string {
+		return map[string]string{"main.tf": vars + "locals {\n" + locals + "}\noutput \"o\" {\n  value = " + v + "\n}\n"}
+	}
+	and := "  p = var.env == \"prod\"\n  r = var.region == \"eu\"\n"
+	tr := onlyTrigger(t, runPair(t, mod(and, `local.p && local.r ? 2 : 1`), mod(and, `local.p && local.r ? 3 : 1`), ""))
+	if len(tr.Cases) > maxSweepCases || !slices.ContainsFunc(tr.Cases, func(c Case) bool {
+		return string(c.Inputs["env"].Value) == `"prod"` && string(c.Inputs["region"].Value) == `"eu"`
+	}) {
+		t.Errorf("no case has both: %d cases (%s)", len(tr.Cases), str(tr.Reason))
+	}
+	if !slices.ContainsFunc(tr.Cases, func(c Case) bool { return c.Inputs["env"].Unknown }) {
+		t.Error("no case has an unknown input")
+	}
+	table := func(name, n string) string {
+		return "  " + name + " = { dev = { eu = 1, us = 1 }, test = { eu = 1, us = 1 }, prod = { eu = " + n + ", us = 1 } }\n"
+	}
+	maps := table("a", "2") + table("b", "3")
+	tr = onlyTrigger(t, runPair(t, mod(maps, `try(local.a[var.env][var.region], 0)`), mod(maps, `try(local.b[var.env][var.region], 0)`), ""))
+	if len(tr.Cases) != 0 {
+		t.Errorf("a table over the cap got %d cases", len(tr.Cases))
+	}
+}
+
+// One side the sweep cannot stand for keeps both as written.
+func TestInlineLocalsOneSideSweepable(t *testing.T) {
+	t.Parallel()
+	mod := func(v string) map[string]string {
+		return map[string]string{"main.tf": varX + "locals {\n  a = \"b\"\n}\noutput \"o\" {\n  value = " + v + "\n}\n"}
+	}
+	const plain, cut = `var.x == local.a`, `substr(var.x, 0, 3) == local.a`
+	for _, p := range [][2]string{{plain, cut}, {cut, plain}} {
+		if tr := onlyTrigger(t, runPair(t, mod(p[0]), mod(p[1]), "")); str(tr.BaseExpr) != p[0] || str(tr.HeadExpr) != p[1] {
+			t.Errorf("%s -> %s", str(tr.BaseExpr), str(tr.HeadExpr))
+		}
+	}
+}
+
+// A text whose difference the states may not show keeps its locals, so the
+// sweep has no cases; two equal texts need none of this.
+func TestInlineLocalsSweepable(t *testing.T) {
+	t.Parallel()
+	mod := func(a, v string) map[string]string {
+		return map[string]string{"main.tf": varX + "locals {\n  a = " + a + "\n}\noutput \"o\" {\n  value = " + v + "\n}\n"}
+	}
+	for name, tc := range map[string]struct {
+		a, base, head string
+		inlined       bool
+	}{
+		"length limit":          {`63`, `substr(var.x, 0, local.a)`, `substr(var.x, 0, 80)`, false},
+		"length":                {`length(var.x)`, `local.a > 3`, `local.a > 4`, false},
+		"pattern":               {`"^a+$"`, `can(regex(local.a, var.x))`, `can(regex("^a*$", var.x))`, false},
+		"conversion":            {`tonumber(var.x)`, `local.a > 3 ? 1 : 2`, `local.a > 4 ? 1 : 2`, false},
+		"arithmetic":            {`var.x * 2`, `local.a == 6`, `local.a == 8`, false},
+		"negation":              {`-var.x`, `local.a == 6`, `local.a == 8`, false},
+		"composed comparison":   {`"${var.x}-b"`, `local.a == "c-b"`, `local.a == "d-b"`, false},
+		"composed on the right": {`"${var.x}-b"`, `"c-b" == local.a`, `"d-b" == local.a`, false},
+		"composed key":          {`"${var.x}-b"`, `lookup({ c-b = 1 }, local.a, 0)`, `lookup({ c-b = 2 }, local.a, 0)`, false},
+		"composed index":        {`"${var.x}-b"`, `{ c-b = 1 }[local.a]`, `{ c-b = 2 }[local.a]`, false},
+		"composed prefix":       {`"${var.x}-b"`, `startswith(local.a, "c-")`, `startswith(local.a, "d-")`, false},
+		"list index":            {`[1, 2, 3, 4]`, `local.a[var.x]`, `[1, 2, 3, 5][var.x]`, false},
+		"map lookup":            {`{ b = 1 }`, `lookup(local.a, var.x, 0)`, `lookup({ b = 2 }, var.x, 0)`, true},
+		"map index":             {`{ b = 1 }`, `local.a[var.x]`, `{ b = 2 }[var.x]`, true},
+		"contains":              {`["b"]`, `contains(local.a, var.x)`, `contains(["c"], var.x)`, true},
+		"prefix":                {`"b"`, `startswith(var.x, local.a)`, `startswith(var.x, "c")`, true},
+		"comparison":            {`"b"`, `var.x == local.a`, `var.x != local.a`, true},
+		"logic":                 {`var.x == "b"`, `!local.a`, `!local.a || var.x == "c"`, true},
+		"equal, not sweepable":  {`substr(var.x, 0, 3)`, `[local.a]`, `[substr(var.x, 0, 3)]`, true},
+	} {
+		tr := onlyTrigger(t, runPair(t, mod(tc.a, tc.base), mod(tc.a, tc.head), ""))
+		if got := !strings.Contains(str(tr.BaseExpr)+str(tr.HeadExpr), "local.a"); got != tc.inlined && strings.Contains(tc.base, "local.a") {
+			t.Errorf("%s: inlined %v, want %v (%s -> %s)", name, got, tc.inlined, str(tr.BaseExpr), str(tr.HeadExpr))
+		}
+		if !tc.inlined && len(tr.Cases) != 0 {
+			t.Errorf("%s: %d cases", name, len(tr.Cases))
+		}
+	}
+}

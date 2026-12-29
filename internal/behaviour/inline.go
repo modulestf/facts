@@ -162,10 +162,12 @@ func selfContained(e hclsyntax.Expression) bool {
 
 // inlinePair inlines the locals of both sides of a change, each from its own
 // revision, and returns the sides as they are when either refuses. A side
-// that reads no local stands as it is.
-func inlinePair(v [2]*view, b, h *exprInfo) (*exprInfo, *exprInfo) {
-	if b == nil || h == nil {
-		return b, h
+// that reads no local stands as it is. Two sides that then differ must both
+// be sweepable, else the sweep could miss what differs; differ is set when
+// they do and a local was put in place.
+func inlinePair(v [2]*view, b, h *exprInfo) (ib, ih *exprInfo, differ bool) {
+	if b == nil || h == nil || !readsLocal(b.expr) && !readsLocal(h.expr) {
+		return b, h, false
 	}
 	one := func(v *view, x *exprInfo) (*exprInfo, bool) {
 		if !readsLocal(x.expr) {
@@ -176,7 +178,11 @@ func inlinePair(v [2]*view, b, h *exprInfo) (*exprInfo, *exprInfo) {
 	ib, okB := one(v[0], b)
 	ih, okH := one(v[1], h)
 	if !okB || !okH {
-		return b, h
+		return b, h, false
 	}
-	return ib, ih
+	differ = ib.key() != ih.key()
+	if differ && (!sweepable(ib.expr) || !sweepable(ih.expr)) {
+		return b, h, false
+	}
+	return ib, ih, differ
 }

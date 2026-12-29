@@ -74,8 +74,9 @@ const maxLiterals = 8
 // literal of either expression is an extra state of each input of a
 // matching type. It returns no cases and a reason when an input has no
 // states, as a local, module or self reference, or the sweep is over
-// maxSweepCases.
-func (c *classifier) cases(t Trigger, dir string, xs ...*exprInfo) ([]Case, string) {
+// maxSweepCases. inlined says the text has locals put in place and differs
+// between the revisions: its known states are then combined or not swept.
+func (c *classifier) cases(t Trigger, dir string, inlined bool, xs ...*exprInfo) ([]Case, string) {
 	if why := computedConstant(xs...); why != "" {
 		return []Case{}, why
 	}
@@ -134,7 +135,7 @@ func (c *classifier) cases(t Trigger, dir string, xs ...*exprInfo) ([]Case, stri
 	// a collection, so those triggers need the order states and the full
 	// combination of the others.
 	strict := slices.Contains(t.Levels, LevelL2) || t.Category == CatDynamic
-	return sweepCases(inputs, strict)
+	return sweepCases(inputs, strict, inlined)
 }
 
 // addDefault gives the input name, a variable the change adds, the state of
@@ -339,9 +340,12 @@ func literalStates(ty cty.Type, ls literalSet, have []caseState, wrap func(any) 
 //     with the rest typical;
 //  3. for a strict trigger, nothing: no cases and a reason;
 //  4. with no order states, every combination of the states;
-//  5. one typical case and one case per other state of each input, order
+//  5. every combination of the known states, and one case per other state of
+//     each input, order states included, with the rest typical;
+//  6. for a text with locals put in place, nothing, as for a strict trigger;
+//  7. one typical case and one case per other state of each input, order
 //     states included.
-func sweepCases(inputs []caseInput, strict bool) ([]Case, string) {
+func sweepCases(inputs []caseInput, strict, inlined bool) ([]Case, string) {
 	if len(inputs) == 0 {
 		return []Case{{ID: "typical", Inputs: map[string]CaseInput{}}}, ""
 	}
@@ -364,6 +368,12 @@ func sweepCases(inputs []caseInput, strict bool) ([]Case, string) {
 	// that drops them could not show a reorder or a dedupe.
 	if extras == 0 && productSize(inputs) <= maxSweepCases {
 		return productCases(inputs), ""
+	}
+	if cases := knownProduct(inputs, extras); cases != nil {
+		return cases, ""
+	}
+	if inlined {
+		return []Case{}, fmt.Sprintf("the combined sweep of its known input states needs more than %d cases", maxSweepCases)
 	}
 	oneAtATime := 1
 	for _, in := range full {
@@ -394,6 +404,33 @@ func sweepCases(inputs []caseInput, strict bool) ([]Case, string) {
 		}
 	}
 	return out, ""
+}
+
+// knownProduct is every combination of the known states of the inputs, then
+// one case per unknown, null and order state with the rest typical, or nil
+// when that is over the cap or an input has no known state.
+func knownProduct(inputs []caseInput, extras int) []Case {
+	known := make([]caseInput, len(inputs))
+	rest := make([]caseInput, len(inputs))
+	n := extras
+	for i, in := range inputs {
+		known[i], rest[i] = caseInput{name: in.name}, caseInput{name: in.name, states: in.states[:1], extra: slices.Clone(in.extra)}
+		for _, st := range in.states {
+			if st.in.Value != nil && len(st.in.UnknownElements) == 0 {
+				known[i].states = append(known[i].states, st)
+			} else {
+				rest[i].extra = append(rest[i].extra, st)
+				n++
+			}
+		}
+		if len(known[i].states) == 0 || known[i].states[0].label != in.states[0].label {
+			return nil
+		}
+	}
+	if productSize(known)+n > maxSweepCases {
+		return nil
+	}
+	return append(productCases(known), orderCases(rest)...)
 }
 
 // productSize is the number of combinations, capped past maxSweepCases.
