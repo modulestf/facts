@@ -92,10 +92,16 @@ func TestTypeConstraint(t *testing.T) {
 		`string`: true, `list(string)`: true, `object({ a = optional(string), b = optional(list(number), [1]) })`: true,
 		`map(object({ a = optional(object({ b = optional(bool, true) }), {}) }))`: true,
 		`object({ a = optional(string, var.x) })`:                                 false, `nothing`: false,
+		`object({ a = optional(set(number), ["1", "1e99"]) })`: true, `object({ a = optional(string, "v1e30000000") })`: true,
+		`object({ a = optional(set(number), ["1e30000000"]) })`: false, `object({ a = optional(set(number), ["1e3${"0000000"}"]) })`: false,
+		`object({ a = optional(set(number), ["-1E-30000000"]) })`: false, `object({ a = optional(set(number), ["1p90000000"]) })`: false,
+		`object({ a = optional(object({ b = set(number) }), { b = ["1e30000000"] }) })`: false,
 	} {
-		if _, ok := TypeConstraint(parseTestExpr(t, src)); ok != want {
-			t.Errorf("TypeConstraint(%s) is %v, want %v", src, ok, want)
-		}
+		notEvaluated(t, func() {
+			if _, ok := TypeConstraint(parseTestExpr(t, src)); ok != want {
+				t.Errorf("TypeConstraint(%s) is %v, want %v", src, ok, want)
+			}
+		})
 	}
 	for name, src := range evalBombs {
 		t.Run(name, func(t *testing.T) {

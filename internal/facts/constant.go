@@ -1,6 +1,7 @@
 package facts
 
 import (
+	"errors"
 	"regexp"
 	"slices"
 	"strconv"
@@ -36,20 +37,28 @@ func mayHoldLongNumber(src []byte) bool { return longNumberHint.Match(src) }
 // holdsLongNumber reports a number token over maxNumberLen.
 func holdsLongNumber(tokens hclsyntax.Tokens) bool {
 	return slices.ContainsFunc(tokens, func(t hclsyntax.Token) bool {
-		if t.Type != hclsyntax.TokenNumberLit {
-			return false
-		}
-		digits, exponent, _ := strings.Cut(strings.ToLower(string(t.Bytes)), "e")
-		n := 0
-		if exponent != "" {
-			var err error
-			if n, err = strconv.Atoi(exponent); err != nil {
-				return true // it does not fit an int
-			}
-		}
-		left := maxNumberLen - len(digits) // compared, not added: n may be the largest int
-		return n > left || n < -left
+		return t.Type == hclsyntax.TokenNumberLit && longNumber(string(t.Bytes))
 	})
+}
+
+// numberText matches a string a conversion reads as a number; p is a power of
+// two.
+var numberText = regexp.MustCompile(`^[+-]?[0-9.]+(?:[eEpP][+-]?[0-9]+)?$`)
+
+// longNumber reports the text of a number over maxNumberLen.
+func longNumber(text string) bool {
+	digits, exponent, n := text, "", 0
+	if i := strings.IndexAny(text, "eEpP"); i >= 0 {
+		digits, exponent = text[:i], text[i+1:]
+	}
+	if exponent != "" {
+		var err error
+		if n, err = strconv.Atoi(exponent); err != nil {
+			return true // it does not fit an int
+		}
+	}
+	left := maxNumberLen - len(digits) // compared, not added: n may be the largest int
+	return n > left || n < -left
 }
 
 // Constant is the value of an expression that reads nothing and calls nothing,
@@ -70,14 +79,21 @@ func Constant(e hclsyntax.Expression) (cty.Value, bool) {
 }
 
 // TypeConstraint reads a variable's type constraint. ok is false for one that
-// does not parse, or whose optional() default is no Constant: reading the
-// constraint evaluates it.
+// does not parse, or whose optional() default is no Constant or holds a string
+// that reads as a number over maxNumberLen: reading the constraint evaluates
+// the default and converts it to the type, which may print the number.
 func TypeConstraint(e hclsyntax.Expression) (ty cty.Type, ok bool) {
 	bounded := true
 	_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics { // the walker returns no diagnostics
 		if c, ok := n.(*hclsyntax.FunctionCallExpr); ok && len(c.Args) > 1 {
 			for _, a := range c.Args[1:] {
-				bounded = bounded && boundedSyntax(a)
+				v, known := Constant(a)
+				bounded = bounded && known && cty.Walk(v, func(_ cty.Path, v cty.Value) (bool, error) {
+					if v.Type() == cty.String && !v.IsNull() && numberText.MatchString(v.AsString()) && longNumber(v.AsString()) {
+						return false, errors.New("a long number")
+					}
+					return true, nil
+				}) == nil
 			}
 		}
 		return nil
@@ -93,7 +109,8 @@ func TypeConstraint(e hclsyntax.Expression) (ty cty.Type, ok bool) {
 // deeper than maxTemplateDepth, tuples, objects, conditionals, ==, != and !.
 // There is no reference, call, for expression, splat or index, and no
 // arithmetic but a minus sign before a number literal, so each part is
-// visited once and no number is larger than one the file holds.
+// visited once and no number is computed. A string that reads as a large number
+// passes: only a conversion of the value would make it one.
 func boundedSyntax(e hclsyntax.Expression) bool {
 	w := &boundedWalk{ok: true}
 	_ = hclsyntax.Walk(e, w) // the walker returns no diagnostics
