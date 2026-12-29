@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/modulestf/facts/internal/tffunc"
 )
 
 const evidenceVars = "variable \"a\" {\n  type = any\n}\nvariable \"b\" {\n  type = any\n}\n"
@@ -44,7 +46,7 @@ func checkEvidence(t *testing.T, tr Trigger, ok bool, why, reason string) {
 // the plan cannot have left the changed part out.
 func TestBranchEvidence(t *testing.T) {
 	t.Parallel()
-	locals := "locals {\n  plain = var.b\n  either = try(var.b, 1)\n  deep = local.either\n  loop = local.loop\n}\n"
+	locals := "locals {\n  plain = var.b\n  either = try(var.b, 1)\n  deep = local.either\n  loop = local.loop\n  name = \"ex-${basename(path.cwd)}\"\n  flat = { x = var.a }\n  table = { x = try(var.a, 1), y = 2 }\n}\n"
 	cases := []struct{ name, base, head, reason string }{
 		{"no branch", `var.a`, `var.b`, ""},
 		{"a fallback changed", `try(var.a.x, "a")`, `try(var.a.x, "b")`, reasonBranch},
@@ -63,16 +65,42 @@ func TestBranchEvidence(t *testing.T) {
 		{"a for expression", `[var.a]`, `[for x in var.a : x.id]`, reasonBranch},
 		{"a splat", `[var.a]`, `var.a[*].id`, reasonBranch},
 		{"an index into a tuple", `var.a`, `[var.a, var.b][0]`, reasonBranch},
-		{"an index into a variable", `var.a`, `var.a[0]`, ""},
+		{"an index into a variable", `var.a`, `var.a[0]`, reasonBranch},
+		{"a string index into a variable", `var.a`, `var.a["k"]`, reasonBranch},
 		{"a variable index into a tuple", `var.a`, `[var.a, var.b][var.a]`, reasonBranch},
 		{"a variable index into a local", `var.a`, `local.plain[var.a]`, reasonBranch},
-		{"an index into a call", `var.a`, `split(",", var.a)[0]`, ""},
+		{"an index into a call", `var.a`, `split(",", var.a)[0]`, reasonBranch},
+		{"an index into a converted map", `var.a`, `tomap({ x = var.a, y = var.b })[var.a]`, reasonBranch},
+		{"a constant index into a local", `var.a`, `local.table["x"]`, reasonBranch},
+		{"an attribute of a local", `var.a`, `local.flat.x`, reasonBranch},
+		{"try in the core namespace", `core::try(var.a.x, "a")`, `core::try(var.a.x, "b")`, reasonBranch},
+		{"lookup in the core namespace", `[var.a]`, `[core::lookup(var.a, "x", 1)]`, reasonBranch},
+		{"a plain function in the core namespace", `core::upper(var.a)`, `core::upper(var.b)`, ""},
+		{"one function with and without the namespace", `upper(var.a)`, `core::upper(var.b)`, ""},
+		{"the name of an example behind a local", `var.a`, `local.name`, ""},
+		{"a provider function", `[var.a]`, `[provider::x::upper(var.a)]`, reasonBranch},
+		{"a function that picks an argument", `[var.a]`, `[min(var.a, var.b)]`, reasonBranch},
+		{"an unknown function", `[var.a]`, `[nothing(var.a)]`, reasonBranch},
+		{"an expanded last argument", `concat(var.a, var.b)`, `concat(var.a...)`, reasonBranch},
+		{"comment text in a directive", `"p%{ if var.a }#old%{ endif }"`, `"p%{ if var.a }#new%{ endif }"`, reasonBranch},
+		{"comment text in a loop directive", `"p%{ for x in var.a }//old%{ endfor }"`, `"p%{ for x in var.a }//new%{ endfor }"`, reasonBranch},
+		{"text beside a directive", `"p%{ if var.a }x%{ endif }"`, `"q%{ if var.a }x%{ endif }"`, reasonBranch},
+		{"comment text in a template", `"${var.a}#old"`, `"${var.a}#new"`, ""},
+		{"a call in a template", `"${upper(var.a)}-x"`, `"${upper(var.b)}-x"`, ""},
+		{"a template of one part", `"${var.a}"`, `"${var.b}"`, ""},
+		{"an unchanged branch laid out anew", `[try(var.a, 1), 1]`, `[try(var.a,  1), 2]`, reasonBranch},
+		{"an object value", `{ x = var.a, y = try(var.b, 1) }`, `{ x = var.b, y = try(var.b, 1) }`, ""},
+		{"an object key", `{ x = var.a }`, `{ y = var.a }`, ""},
+		{"a computed object key", `{ (var.a) = 1 }`, `{ (var.b) = 1 }`, reasonBranch},
+		{"negation", `!var.a`, `!var.b`, ""},
+		{"a comparison", `var.a == 1`, `var.a == 2`, ""},
+		{"another operator", `var.a + try(var.b, 1)`, `var.a - try(var.b, 1)`, reasonBranch},
 		{"a logical operator", `[var.a]`, `[var.a || var.b]`, reasonBranch},
 		{"one side of a logical operator", `[var.a || var.b.x]`, `[var.a || var.b.y]`, reasonBranch},
 		{"another side of an arithmetic operator", `var.a + 1`, `var.a + 2`, ""},
 		{"a plain local", `var.a`, `local.plain`, ""},
 		{"a branch behind locals", `var.a`, `local.deep`, reasonBranch},
-		{"a local in a cycle", `var.a`, `local.loop`, ""},
+		{"a local in a cycle", `var.a`, `local.loop`, reasonBranch},
 		{"a missing local", `var.a`, `local.none`, reasonBranch},
 		{"an added argument with no branch", ``, `var.b`, ""},
 		{"an added argument with a branch", ``, `coalesce(var.a, var.b)`, reasonBranch},
@@ -102,6 +130,23 @@ func TestBranchEvidence(t *testing.T) {
 	})
 }
 
+// TestEagerFuncs: no function that returns one of its arguments or elements,
+// or that reads a template, is on the list.
+func TestEagerFuncs(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"try", "can", "coalesce", "coalescelist", "lookup", "element", "one", "slice", "min", "max", "index", "contains",
+		"matchkeys", "chunklist", "alltrue", "anytrue", "regex", "regexall", "templatefile", "templatestring", "file", "nonsensitive", "convert"} {
+		if eagerFuncs[name] {
+			t.Errorf("%s is listed", name)
+		}
+	}
+	for name := range eagerFuncs {
+		if !tffunc.Set()[name] {
+			t.Errorf("%s is no function of Terraform", name)
+		}
+	}
+}
+
 // TestBlockArgumentEvidence: the name of a planned block shows neither that
 // an argument of it had a value nor that one is gone.
 func TestBlockArgumentEvidence(t *testing.T) {
@@ -111,6 +156,7 @@ func TestBlockArgumentEvidence(t *testing.T) {
 		return "  dynamic \"rule\" {\n    for_each = " + each + "\n    content {\n      k = 1\n" + body + "    }\n  }\n"
 	}
 	arg := func(e string) string { return "      x = " + e + "\n" }
+	inner := "      dynamic \"in\" {\n        for_each = var.b\n        content {}\n      }\n"
 	cases := []struct{ name, base, head, attr, reason string }{
 		{"static, may be null", static(""), static(arg("var.b")), "rule.x", reasonBlockArg},
 		{"static, never null", static(""), static(arg(`"b"`)), "rule.x", ""},
@@ -131,6 +177,8 @@ func TestBlockArgumentEvidence(t *testing.T) {
 		{"added, a branch in the content", "", dyn("var.a", arg("try(rule.value.x, null)")), "dynamic.rule", reasonBranch},
 		{"added, a branch in the made side", "", dyn("var.a != null ? try([var.a.x], [1]) : []", arg("1")), "dynamic.rule", reasonBranch},
 		{"added, both sides make one", "", dyn("var.a != null ? [var.a] : [1]", arg("1")), "dynamic.rule", reasonBranch},
+		{"a core lookup in the content, beside an unchanged inner block", dyn("var.a", arg("[1]")+inner), dyn("var.a", arg("[core::lookup(rule.value, \"x\", 1)]")+inner), "dynamic.rule", reasonBlock},
+		{"a literal beside an unchanged inner block", dyn("var.a", arg("1")+inner), dyn("var.a", arg("2")+inner), "dynamic.rule", reasonBlock},
 		{"for_each and content, the old one had a branch", dyn("try(var.a, [])", arg("1")), dyn("var.a != null ? [var.a] : []", arg("2")), "dynamic.rule", reasonBranch},
 	}
 	for _, c := range cases {
@@ -155,19 +203,21 @@ func TestWholeBlockEvidence(t *testing.T) {
 			reasonWhole + "it holds a dynamic block source"},
 		{"a dynamic block inside a block", "  outer {\n    dynamic \"in\" {\n      for_each = var.a\n      content {}\n    }\n  }\n", reasonWhole + "it holds a dynamic block in"},
 		{"a label that is no name", "  dynamic \"a; b\" {\n    for_each = var.a\n    content {}\n  }\n", reasonWhole + "it holds a dynamic block with another name"},
-		{"a branch in an argument", "  n = try(var.a, var.b)\n", reasonWhole + "the argument n holds a branch"},
-		{"a branch in an argument of a block", "  outer {\n    x = var.a ? 1 : 2\n  }\n", reasonWhole + "the argument x holds a branch"},
+		{"a branch in an argument", "  n = try(var.a, var.b)\n", reasonWhole + "the argument n is not always evaluated"},
+		{"a branch in an argument of a block", "  outer {\n    x = var.a ? 1 : 2\n  }\n", reasonWhole + "the argument x is not always evaluated"},
+		{"a core function that picks", "  n = core::coalesce(var.a, var.b)\n", reasonWhole + "the argument n is not always evaluated"},
+		{"an index", "  n = var.a[0]\n", reasonWhole + "the argument n is not always evaluated"},
 		{"count with no branch", "  count = 1\n", ""},
 		{"count made it", "  count = var.a && var.b != null ? 1 : 0\n", ""},
 		{"count made it, behind a local", "  count = local.make ? 1 : 0\n", ""},
 		{"count made it, the other side", "  count = var.a ? 0 : 1\n", ""},
-		{"count, the other side of a chain", "  count = var.a && var.b ? 0 : 1\n", reasonWhole + "the argument count holds a branch"},
-		{"count, either condition", "  count = local.either ? 1 : 0\n", reasonWhole + "the argument count holds a branch"},
-		{"count, a local in a cycle", "  count = local.loop ? 1 : 0\n", reasonWhole + "the argument count holds a branch"},
-		{"count, both sides make one", "  count = var.a ? 1 : 2\n", reasonWhole + "the argument count holds a branch"},
-		{"count, a branch in the made side", "  count = var.a ? length(try(var.b, [])) : 0\n", reasonWhole + "the argument count holds a branch"},
-		{"for_each over a for expression", "  for_each = { for k, v in var.a : k => v if v.on }\n", reasonWhole + "the argument for_each holds a branch"},
-		{"count inside a block is no gate", "  outer {\n    count = var.a ? 1 : 0\n  }\n", reasonWhole + "the argument count holds a branch"},
+		{"count, the other side of a chain", "  count = var.a && var.b ? 0 : 1\n", reasonWhole + "the argument count is not always evaluated"},
+		{"count, either condition", "  count = local.either ? 1 : 0\n", reasonWhole + "the argument count is not always evaluated"},
+		{"count, a local in a cycle", "  count = local.loop ? 1 : 0\n", reasonWhole + "the argument count is not always evaluated"},
+		{"count, both sides make one", "  count = var.a ? 1 : 2\n", reasonWhole + "the argument count is not always evaluated"},
+		{"count, a branch in the made side", "  count = var.a ? length(try(var.b, [])) : 0\n", reasonWhole + "the argument count is not always evaluated"},
+		{"for_each over a for expression", "  for_each = { for k, v in var.a : k => v if v.on }\n", reasonWhole + "the argument for_each is not always evaluated"},
+		{"count inside a block is no gate", "  outer {\n    count = var.a ? 1 : 0\n  }\n", reasonWhole + "the argument count is not always evaluated"},
 	}
 	for _, c := range cases {
 		for _, kind := range []string{"resource", "data"} {
@@ -189,7 +239,7 @@ func TestAddedModuleCallEvidence(t *testing.T) {
 	tr, ok, why := evidence(t, "", call("var.a"), "")
 	checkEvidence(t, tr, ok, why, "module.m.module.x.a_b.d is planned in examples/a, but a plan shows no module call argument")
 	cov := `{"class":"complete","examples":[{"dir":"examples/a","head":"planned","base":null,"addresses":["module.x.a_b.d"],"attributes":{},"module_calls":{}}]}`
-	for arg, reason := range map[string]string{"var.a": "", "try(var.a, 1)": reasonWhole + "the argument n holds a branch"} {
+	for arg, reason := range map[string]string{"var.a": "", "try(var.a, 1)": reasonWhole + "the argument n is not always evaluated"} {
 		tree := func(body string) map[string]string {
 			return map[string]string{"examples/a/variables.tf": evidenceVars, "examples/a/main.tf": body}
 		}

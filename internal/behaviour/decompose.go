@@ -92,6 +92,8 @@ type view struct {
 	unwalked bool
 	// inlined holds the locals resolved so far: see localText.
 	inlined map[string]inlined
+	// eager holds what eagerLocal decided so far.
+	eager map[string]bool
 }
 
 // viewFile is one parsed .tf file of a view.
@@ -107,7 +109,7 @@ type viewFile struct {
 // every file, so why is the first cause and limit the Limit* token only when
 // every cause it found is that one review tool limit.
 func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit string) {
-	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}, inlined: map[string]inlined{}}
+	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}, inlined: map[string]inlined{}, eager: map[string]bool{}}
 	if t == nil {
 		return v, "", ""
 	}
@@ -929,28 +931,25 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 // in another order, and provisioners run in the order they are written. A
 // block added or removed has a trigger of its own.
 func (d *decomposer) order(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string, ctx *resourceCtx) {
-	bo, ho := blockOrder(bb), blockOrder(hb)
+	bo, besc := blockOrder(bb)
+	ho, hesc := blockOrder(hb)
 	for _, typ := range slices.Sorted(maps.Keys(ho)) {
 		b, h := bo[typ], ho[typ]
 		if len(b) != len(h) {
 			continue
 		}
-		var bk, hk []string
-		for i := range h {
-			bk, hk = append(bk, groupKey(b[i])), append(hk, groupKey(h[i]))
-		}
-		i := 0
-		for i < len(hk) && bk[i] == hk[i] {
-			i++
-		}
-		if i == len(hk) {
+		// A "_" block can hold any type, so a move across one counts, unless
+		// one is added or removed.
+		moved := slices.IndexFunc(h, func(p placed) bool {
+			q := b[0]
+			b = b[1:]
+			return p.key != q.key || besc == hesc && p.escapes != q.escapes
+		})
+		if moved < 0 || !slices.Equal(sortedKeys(bo[typ]), sortedKeys(h)) {
 			continue
 		}
-		if !slices.Equal(slices.Sorted(slices.Values(bk)), slices.Sorted(slices.Values(hk))) {
-			continue
-		}
-		s := spec{file: hi.file, line: h[i].TypeRange.Start.Line, cat: CatDynamic, kind: KindModified, addr: hi.addr,
-			attr: strings.Join(append(slices.Clone(prefix), groupKey(h[i])), "."), res: ctx, reason: reasonBlock}
+		s := spec{file: hi.file, line: h[moved].line, cat: CatDynamic, kind: KindModified, addr: hi.addr,
+			attr: strings.Join(append(slices.Clone(prefix), h[moved].key), "."), res: ctx, reason: reasonBlock}
 		if typ == "provisioner" {
 			s.cat, s.reason, s.noLevels = CatUnclassified, reasonApplyTime, true
 		}
@@ -958,32 +957,41 @@ func (d *decomposer) order(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string
 	}
 }
 
-// blockOrder lists the blocks of a body by the type of block they make, in
-// source order. A "_" block, which can hold any type, is in each list.
-func blockOrder(b *hclsyntax.Body) map[string][]*hclsyntax.Block {
-	out := map[string][]*hclsyntax.Block{}
-	if b == nil {
-		return out
+// placed is one block in the order of its body.
+type placed struct {
+	key     string // its group key
+	line    int
+	escapes int // the "_" blocks before it
+}
+
+func sortedKeys(ps []placed) []string {
+	out := make([]string, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, p.key)
 	}
-	typeOf := func(nb *hclsyntax.Block) string {
-		if nb.Type == "dynamic" && len(nb.Labels) == 1 {
-			return nb.Labels[0]
-		}
-		return nb.Type
-	}
-	for _, nb := range b.Blocks {
-		if nb.Type != "_" {
-			out[typeOf(nb)] = nil
-		}
-	}
-	for _, nb := range b.Blocks {
-		for typ := range out {
-			if nb.Type == "_" || typeOf(nb) == typ {
-				out[typ] = append(out[typ], nb)
-			}
-		}
-	}
+	slices.Sort(out)
 	return out
+}
+
+// blockOrder lists the blocks of a body by the type of block they make, in
+// source order, and counts its "_" blocks.
+func blockOrder(b *hclsyntax.Body) (map[string][]placed, int) {
+	out, escapes := map[string][]placed{}, 0
+	if b == nil {
+		return out, 0
+	}
+	for _, nb := range b.Blocks {
+		typ := nb.Type
+		switch {
+		case typ == "_":
+			escapes++
+			continue
+		case typ == "dynamic" && len(nb.Labels) == 1:
+			typ = nb.Labels[0]
+		}
+		out[typ] = append(out[typ], placed{groupKey(nb), nb.TypeRange.Start.Line, escapes})
+	}
+	return out, escapes
 }
 
 // canonicalBlocks is a key of a list of blocks that leaves out layout,

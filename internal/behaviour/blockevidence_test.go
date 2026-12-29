@@ -1,9 +1,13 @@
 package behaviour
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
 // TestBlockEvidence: a plan that lists a block type covers a changed block
@@ -101,11 +105,7 @@ func TestBlockEvidence(t *testing.T) {
 			"rule.dynamic.filter", StateUnverifiable, reasonBlock},
 		{"an added static block that holds one", "", "  rule {\n" + inner("var.a") + "  }\n", "rule", StateUnverifiable, reasonBlock},
 		{"an outer argument beside an unchanged inner dynamic block", dyn("rule", "var.a", arg("1")+inner("var.a")), dyn("rule", "var.a", arg("2")+inner("var.a")),
-			"dynamic.rule", StateCovered, ""},
-		{"an outer for_each and argument beside an unchanged inner dynamic block", dyn("rule", "var.a", arg("1")+inner("var.a")), dyn("rule", "var.b", arg("2")+inner("var.a")),
 			"dynamic.rule", StateUnverifiable, reasonBlock},
-		{"an outer argument beside an inner dynamic block in a static block", dyn("rule", "var.a", arg("1")+wrapped("var.a")), dyn("rule", "var.a", arg("2")+wrapped("var.a")),
-			"dynamic.rule", StateCovered, ""},
 		{"a dynamic block moved across a static one", static("a") + dyn("rule", "var.a", arg("1")), dyn("rule", "var.a", arg("1")) + static("a"),
 			"dynamic.rule", StateUnverifiable, reasonBlock},
 		{"a dynamic block moved across a static one, and the static one edited", static("a") + dyn("rule", "var.a", arg("1")), dyn("rule", "var.a", arg("1")) + static("b"),
@@ -207,9 +207,36 @@ func TestBlockOrder(t *testing.T) {
 	if r := runPair(t, tree(rule), tree(dyn), ""); len(r.Triggers) != 2 {
 		t.Errorf("a block of the other kind: %s", mustJSON(t, r))
 	}
+	// An added "_" block has its own trigger and moves nothing.
+	if r := runPair(t, tree(rule+dyn), tree("  _ {}\n"+rule+dyn), ""); len(r.Triggers) != 1 {
+		t.Errorf("an added escape block: %s", mustJSON(t, r))
+	}
 	// The line is the first block that changed place.
 	r = runPair(t, tree(rule+rule+dyn), tree(rule+dyn+rule), "")
 	if len(r.Triggers) != 1 || *r.Triggers[0].Line != 3 {
 		t.Errorf("the line: %s", mustJSON(t, r))
+	}
+}
+
+// TestBlockOrderLinear: each block is listed once, whatever the number of
+// block types and "_" blocks.
+func TestBlockOrderLinear(t *testing.T) {
+	t.Parallel()
+	const n = 100
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "t%d {}\n_ {}\n", i)
+	}
+	f, diags := hclsyntax.ParseConfig([]byte(b.String()), "", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	order, escapes := blockOrder(f.Body.(*hclsyntax.Body))
+	listed := 0
+	for _, ps := range order {
+		listed += len(ps)
+	}
+	if listed != n || escapes != n {
+		t.Errorf("%d blocks listed, %d escapes, want %d each", listed, escapes, n)
 	}
 }

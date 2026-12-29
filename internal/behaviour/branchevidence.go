@@ -1,19 +1,20 @@
 package behaviour
 
 import (
+	"bytes"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/modulestf/facts/internal/hclnorm"
 	"github.com/zclconf/go-cty/cty"
 )
 
 // Reasons a plan that shows an argument or a block does not cover the change
 // to it. The trigger keeps L4, as with reasonBlock; covered refuses it.
 const (
-	reasonBranch   = "the changed part of an expression is in a branch, or holds one, and a plan does not show which side ran"
+	reasonBranch   = "a part of the changed expression is not one Terraform always evaluates, and a plan does not show whether it ran"
 	reasonBlockArg = "a plan names the block, which does not show that this argument of it had a value"
 	// reasonWhole is followed by the part that decides it.
 	reasonWhole = "a planned address does not show that every part of an added block ran: "
@@ -22,10 +23,22 @@ const (
 // uncoveredReasons are the reasons no plan covers a trigger.
 var uncoveredReasons = []string{reasonBlock, reasonBranch, reasonBlockArg, reasonWhole}
 
-// branchFuncs return one of their arguments, or a value only some inputs
-// reach.
-var branchFuncs = map[string]bool{
-	"try": true, "can": true, "coalesce": true, "coalescelist": true, "lookup": true, "element": true, "one": true,
+// eagerFuncs are the functions whose every argument decides the result and
+// is evaluated by each call. A function that picks among its arguments or
+// elements (try, coalesce, lookup, element, slice, min), reads a template or
+// a file, or is not known here, is not listed.
+var eagerFuncs = map[string]bool{
+	"abs": true, "base64decode": true, "base64encode": true, "base64sha256": true, "base64sha512": true, "basename": true,
+	"ceil": true, "chomp": true, "cidrhost": true, "cidrnetmask": true, "cidrsubnet": true,
+	"cidrsubnets": true, "compact": true, "concat": true, "distinct": true, "flatten": true,
+	"floor": true, "format": true, "formatlist": true, "indent": true, "join": true,
+	"jsondecode": true, "jsonencode": true, "keys": true, "length": true, "lower": true,
+	"md5": true, "merge": true, "parseint": true, "replace": true, "reverse": true,
+	"sha1": true, "sha256": true, "sha512": true, "sort": true, "split": true,
+	"strrev": true, "substr": true, "title": true, "tobool": true, "tolist": true,
+	"tomap": true, "tonumber": true, "toset": true, "tostring": true, "trim": true,
+	"trimprefix": true, "trimspace": true, "trimsuffix": true, "upper": true, "urlencode": true,
+	"values": true, "yamldecode": true, "yamlencode": true, "zipmap": true,
 }
 
 // showsArg returns why a planned value of an argument does not show its
@@ -38,7 +51,7 @@ func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool) string {
 		return reasonBlockArg
 	case hx == nil:
 		return ""
-	case bx == nil && holdsBranch(d.head, hx.expr) || bx != nil && d.changesBranch(bx, hx):
+	case bx == nil && !eager(d.head, hx.expr) || bx != nil && !d.ran(bx, hx):
 		return reasonBranch
 	case nested && !neverNull(hx.expr):
 		return reasonBlockArg
@@ -49,21 +62,12 @@ func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool) string {
 // showsBlock is showsArg for every change in a block a plan shows was made
 // (planShowsBlock). b is nil for a block the change adds: it is new as a
 // whole, so an argument of it that is null there is no change to a caller.
-//
-// A dynamic block inside it makes elements of the block, never the block, so
-// it cannot stand in for it: the planned element is made by the block itself,
-// and Terraform evaluates every argument of the content, and of the static
-// blocks in it, for each element. An edit there ran, provided the inner
-// dynamic blocks and the values the block hands them are the same.
 func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string {
 	side := func(b *hclsyntax.Body, name string, src []byte) *exprInfo {
 		if b == nil || b.Attributes[name] == nil {
 			return nil
 		}
 		return &exprInfo{b.Attributes[name].Expr, src}
-	}
-	if holdsDynamic(h) && (b == nil || h.Type == "dynamic" && withoutAttr(b.Body, "", bsrc, false) != withoutAttr(h.Body, "", hsrc, false)) {
-		return reasonBlock
 	}
 	var walk func(bb, hb *hclsyntax.Body, dynamic bool) string
 	walk = func(bb, hb *hclsyntax.Body, dynamic bool) string {
@@ -79,7 +83,7 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 			if bx != nil && bx.key() == hx.key() {
 				continue
 			}
-			if dynamic && name == "for_each" && (bx == nil || !holdsBranch(d.base, bx.expr)) && madeShown(d.head, hx.expr) {
+			if dynamic && name == "for_each" && (bx == nil || eager(d.base, bx.expr)) && madeShown(d.head, hx.expr) {
 				continue
 			}
 			if why := d.showsArg(bx, hx, bb != nil && !(dynamic && name == "for_each")); why != "" {
@@ -95,12 +99,6 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 				if bb.Blocks[i].Type != nb.Type || !slices.Equal(bb.Blocks[i].Labels, nb.Labels) {
 					return reasonBlock
 				}
-				if nb.Type == "dynamic" {
-					if hclnorm.Key(bb.Blocks[i].Range().SliceBytes(bsrc), true) != hclnorm.Key(nb.Range().SliceBytes(hsrc), true) {
-						return reasonBlock
-					}
-					continue
-				}
 				in = bb.Blocks[i].Body
 			}
 			if why := walk(in, nb.Body, false); why != "" {
@@ -114,7 +112,7 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 
 // showsWhole returns why the planned address of a resource, data source or
 // module call the change adds does not show that all of it ran, or "": it
-// holds a dynamic block, or an argument with a branch other than the count
+// holds a dynamic block, or an argument not always evaluated other than the count
 // or for_each the planned instance decides.
 func (d *decomposer) showsWhole(h *hclsyntax.Block) string {
 	what := ""
@@ -125,8 +123,8 @@ func (d *decomposer) showsWhole(h *hclsyntax.Block) string {
 			if what != "" || top && (name == "count" || name == "for_each") && madeShown(d.head, e) {
 				continue
 			}
-			if holdsBranch(d.head, e) {
-				what = "the argument " + shortName(name) + " holds a branch"
+			if !eager(d.head, e) {
+				what = "the argument " + shortName(name) + " is not always evaluated"
 			}
 		}
 		for _, nb := range b.Blocks {
@@ -157,10 +155,10 @@ func shortName(name string) string {
 }
 
 // madeShown reports a count or for_each of which a planned instance shows
-// every part ran: one with no branch, or a conditional that makes nothing on
+// every part ran: one that is always evaluated, or a conditional that makes nothing on
 // its other side, whose condition is then known to be true or false whole.
 func madeShown(v *view, e hclsyntax.Expression) bool {
-	if !holdsBranch(v, e) {
+	if eager(v, e) {
 		return true
 	}
 	c, ok := unwrap(e).(*hclsyntax.ConditionalExpr)
@@ -168,17 +166,17 @@ func madeShown(v *view, e hclsyntax.Expression) bool {
 		return false
 	}
 	made := madeSide(c)
-	if made == nil || holdsBranch(v, made) {
+	if made == nil || !eager(v, made) {
 		return false
 	}
 	if made == c.FalseResult {
-		return !holdsBranch(v, c.Condition)
+		return eager(v, c.Condition)
 	}
 	return allTrue(v, c.Condition, map[string]bool{})
 }
 
 // allTrue reports a condition whose every part ran when it is true: a chain
-// of && in place or behind a local, with no other branch in it.
+// of && in place or behind a local, of parts always evaluated.
 func allTrue(v *view, e hclsyntax.Expression, seen map[string]bool) bool {
 	switch x := unwrap(e).(type) {
 	case *hclsyntax.BinaryOpExpr:
@@ -197,7 +195,7 @@ func allTrue(v *view, e hclsyntax.Expression, seen map[string]bool) bool {
 		seen[name] = true
 		return allTrue(v, it.attr.Expr, seen)
 	}
-	return !holdsBranch(v, e)
+	return eager(v, e)
 }
 
 // madeSide is the side of a count or for_each conditional whose other side
@@ -223,16 +221,19 @@ func madeSide(c *hclsyntax.ConditionalExpr) hclsyntax.Expression {
 	return nil
 }
 
-// changesBranch reports a change that is inside a part of an expression only
-// some inputs reach, or that adds, removes or replaces one. Two expressions
-// of one form that evaluates every part are compared part by part.
-func (d *decomposer) changesBranch(b, h *exprInfo) bool {
-	bp, hp, ok := evaluated(b.expr, h.expr)
-	if !ok {
-		return holdsBranch(d.base, b.expr) || holdsBranch(d.head, h.expr)
+// ran reports a change of an expression that ran wherever its value is
+// planned: every node from the root of each side to each changed part, and
+// every node of that part, is one Terraform always evaluates. Two sides of
+// one such form are compared part by part; text is compared by its bytes,
+// since a comment sign in a template is text.
+func (d *decomposer) ran(b, h *exprInfo) bool {
+	bp, okB := parts(b.expr)
+	hp, okH := parts(h.expr)
+	if !okB || !okH || form(b.expr) != form(h.expr) {
+		return eager(d.base, b.expr) && eager(d.head, h.expr)
 	}
 	same := func(x, y hclsyntax.Expression) bool {
-		return (&exprInfo{x, b.src}).key() == (&exprInfo{y, h.src}).key()
+		return bytes.Equal(x.Range().SliceBytes(b.src), y.Range().SliceBytes(h.src))
 	}
 	for len(bp) > 0 && len(hp) > 0 && same(bp[0], hp[0]) {
 		bp, hp = bp[1:], hp[1:]
@@ -241,114 +242,108 @@ func (d *decomposer) changesBranch(b, h *exprInfo) bool {
 		bp, hp = bp[:len(bp)-1], hp[:len(hp)-1]
 	}
 	if len(bp) != len(hp) {
-		return slices.ContainsFunc(bp, func(e hclsyntax.Expression) bool { return holdsBranch(d.base, e) }) ||
-			slices.ContainsFunc(hp, func(e hclsyntax.Expression) bool { return holdsBranch(d.head, e) })
+		return !slices.ContainsFunc(bp, func(e hclsyntax.Expression) bool { return !eager(d.base, e) }) &&
+			!slices.ContainsFunc(hp, func(e hclsyntax.Expression) bool { return !eager(d.head, e) })
 	}
 	for i := range bp {
-		if !same(bp[i], hp[i]) && d.changesBranch(&exprInfo{bp[i], b.src}, &exprInfo{hp[i], h.src}) {
+		if !same(bp[i], hp[i]) && !d.ran(&exprInfo{bp[i], b.src}, &exprInfo{hp[i], h.src}) {
+			return false
+		}
+	}
+	return true
+}
+
+// form names what an expression with parts is: two of one form are compared
+// part by part.
+func form(e hclsyntax.Expression) string {
+	switch x := unwrap(e).(type) {
+	case *hclsyntax.FunctionCallExpr:
+		return "call " + coreName(x.Name)
+	case *hclsyntax.BinaryOpExpr:
+		return fmt.Sprintf("operator %p", x.Op)
+	case *hclsyntax.UnaryOpExpr:
+		return fmt.Sprintf("operator %p", x.Op)
+	default:
+		return fmt.Sprintf("%T", x)
+	}
+}
+
+// parts returns the direct parts of an expression of a form that evaluates
+// every one of them, and false for any other: the closed list of the forms a
+// plan shows the whole of.
+func parts(e hclsyntax.Expression) ([]hclsyntax.Expression, bool) {
+	switch x := unwrap(e).(type) {
+	case *hclsyntax.TupleConsExpr:
+		return x.Exprs, true
+	case *hclsyntax.ObjectConsExpr:
+		out := make([]hclsyntax.Expression, 0, 2*len(x.Items))
+		for _, it := range x.Items {
+			if _, static := staticKey(it.KeyExpr); !static {
+				return nil, false
+			}
+			out = append(out, it.KeyExpr, it.ValueExpr)
+		}
+		return out, true
+	case *hclsyntax.FunctionCallExpr:
+		return x.Args, eagerFuncs[coreName(x.Name)] && !x.ExpandFinal
+	case *hclsyntax.BinaryOpExpr:
+		return []hclsyntax.Expression{x.LHS, x.RHS}, x.Op != hclsyntax.OpLogicalAnd && x.Op != hclsyntax.OpLogicalOr
+	case *hclsyntax.UnaryOpExpr:
+		return []hclsyntax.Expression{x.Val}, true
+	case *hclsyntax.TemplateExpr:
+		// A directive is a conditional or a join among the parts; the source
+		// range of one is not relied on, so it refuses the whole template.
+		return x.Parts, !slices.ContainsFunc(x.Parts, func(p hclsyntax.Expression) bool {
+			_, cond := p.(*hclsyntax.ConditionalExpr)
+			_, join := p.(*hclsyntax.TemplateJoinExpr)
+			return cond || join
+		})
+	case *hclsyntax.TemplateWrapExpr:
+		return []hclsyntax.Expression{x.Wrapped}, true
+	}
+	return nil, false
+}
+
+// coreName is a function name without the namespace of the functions
+// Terraform itself defines.
+func coreName(name string) string { return strings.TrimPrefix(name, "core::") }
+
+// eager reports an expression Terraform evaluates whole: a literal, a
+// reference with no index, or a form of parts with only such parts. A local
+// is read through its own expression in v; one the view cannot answer for,
+// or of which only an attribute is read, is not.
+func eager(v *view, e hclsyntax.Expression) bool {
+	switch x := unwrap(e).(type) {
+	case *hclsyntax.LiteralValueExpr, *hclsyntax.ObjectConsKeyExpr:
+		return true // parts returns static keys only
+	case *hclsyntax.ScopeTraversalExpr:
+		for _, step := range x.Traversal[1:] {
+			if _, attr := step.(hcl.TraverseAttr); !attr {
+				return false
+			}
+		}
+		if x.Traversal.RootName() != "local" {
 			return true
 		}
+		return len(x.Traversal) == 2 && v.eagerLocal(attrName(x.Traversal[1]))
 	}
-	return false
+	ps, ok := parts(e)
+	return ok && !slices.ContainsFunc(ps, func(p hclsyntax.Expression) bool { return !eager(v, p) })
 }
 
-// evaluated returns the parts of two expressions of one form when Terraform
-// evaluates every part of it: a call of one function that is no branchFuncs,
-// an operator that is not && or ||, a tuple, an object or a template.
-func evaluated(b, h hclsyntax.Expression) (bp, hp []hclsyntax.Expression, ok bool) {
-	b, h = unwrap(b), unwrap(h)
-	switch x := b.(type) {
-	case *hclsyntax.FunctionCallExpr:
-		if y, is := h.(*hclsyntax.FunctionCallExpr); is && x.Name == y.Name && x.ExpandFinal == y.ExpandFinal && !branchFuncs[x.Name] {
-			return x.Args, y.Args, true
-		}
-	case *hclsyntax.BinaryOpExpr:
-		if y, is := h.(*hclsyntax.BinaryOpExpr); is && x.Op == y.Op && !logical(x) {
-			return []hclsyntax.Expression{x.LHS, x.RHS}, []hclsyntax.Expression{y.LHS, y.RHS}, true
-		}
-	case *hclsyntax.TupleConsExpr:
-		if y, is := h.(*hclsyntax.TupleConsExpr); is {
-			return x.Exprs, y.Exprs, true
-		}
-	case *hclsyntax.ObjectConsExpr:
-		if y, is := h.(*hclsyntax.ObjectConsExpr); is {
-			return objectParts(x), objectParts(y), true
-		}
-	case *hclsyntax.TemplateExpr:
-		if y, is := h.(*hclsyntax.TemplateExpr); is {
-			return x.Parts, y.Parts, true
-		}
+// eagerLocal is eager for a local, decided once per view; one still being
+// decided, a cycle, is not.
+func (v *view) eagerLocal(name string) bool {
+	if known, done := v.eager[name]; done {
+		return known
 	}
-	return nil, nil, false
-}
-
-func objectParts(o *hclsyntax.ObjectConsExpr) []hclsyntax.Expression {
-	out := make([]hclsyntax.Expression, 0, 2*len(o.Items))
-	for _, it := range o.Items {
-		out = append(out, it.KeyExpr, it.ValueExpr)
+	it := v.items["local."+name]
+	if it == nil || v.unwalked {
+		return false
 	}
-	return out
-}
-
-func logical(b *hclsyntax.BinaryOpExpr) bool {
-	return b.Op == hclsyntax.OpLogicalAnd || b.Op == hclsyntax.OpLogicalOr
-}
-
-// holdsBranch reports an expression with a part only some inputs reach, in
-// it or behind a local it reads in the view v. A local the view cannot
-// answer for counts as one.
-func holdsBranch(v *view, e hclsyntax.Expression) bool {
-	seen := map[string]bool{}
-	var holds func(e hclsyntax.Expression) bool
-	holds = func(e hclsyntax.Expression) bool {
-		found := false
-		_ = hclsyntax.VisitAll(e, func(n hclsyntax.Node) hcl.Diagnostics {
-			if found {
-				return nil
-			}
-			switch x := n.(type) {
-			case *hclsyntax.ConditionalExpr, *hclsyntax.ForExpr, *hclsyntax.SplatExpr:
-				found = true
-			case *hclsyntax.FunctionCallExpr:
-				found = branchFuncs[x.Name]
-			case *hclsyntax.BinaryOpExpr:
-				found = logical(x)
-			case *hclsyntax.IndexExpr:
-				st, ok := unwrap(x.Collection).(*hclsyntax.ScopeTraversalExpr)
-				found = ok && st.Traversal.RootName() == "local" || writtenHere(x.Collection)
-			case *hclsyntax.RelativeTraversalExpr:
-				found = writtenHere(x.Source)
-			case *hclsyntax.ScopeTraversalExpr:
-				if x.Traversal.RootName() != "local" {
-					break
-				}
-				if len(x.Traversal) < 2 || v.unwalked {
-					found = true
-					break
-				}
-				name := attrName(x.Traversal[1])
-				if seen[name] {
-					break
-				}
-				seen[name] = true
-				it := v.items["local."+name]
-				found = it == nil || holds(it.attr.Expr)
-			}
-			return nil
-		})
-		return found
-	}
-	return holds(e)
-}
-
-// writtenHere reports a tuple or object in place, of which an index picks one
-// element.
-func writtenHere(e hclsyntax.Expression) bool {
-	switch unwrap(e).(type) {
-	case *hclsyntax.TupleConsExpr, *hclsyntax.ObjectConsExpr:
-		return true
-	}
-	return false
+	v.eager[name] = false
+	v.eager[name] = eager(v, it.attr.Expr)
+	return v.eager[name]
 }
 
 // neverNull reports an expression that has a value whatever its inputs: a
