@@ -209,6 +209,16 @@ func TestBranchEvidence(t *testing.T) {
 		{"a constant key removed", `{ w = 1, x = var.a }`, `{ x = var.a }`, ""},
 		{"the keys in another order beside a change", `{ w = 1, x = var.a }`, `{ x = var.a, w = 2 }`, ""},
 		{"text beside an input", `"${var.a}-x"`, `"${var.a}-y"`, ""},
+		{"text moves across an input", `"/aws/${var.a}/logs"`, `"/${var.a}/aws/logs"`, reasonNotShown},
+		{"text moves inside a singleton", `["/aws/${var.a}/logs"]`, `["/${var.a}/aws/logs"]`, reasonNotShown},
+		{"two changed parts with a constant", `"/aws/${local.word}/logs"`, `"/${local.word}/aws/logs"`, ""},
+		{"single element without schema", `["${var.a}-x"]`, `["${var.a}-y"]`, ""},
+		{"implicit number without schema", `"${var.a}0"`, `"${var.a}00"`, reasonNotShown},
+		{"numeric interpolation", `"${var.a}${0}"`, `"${var.a}${0}0"`, reasonNotShown},
+		{"numeric text in a singleton", `["${var.a}0"]`, `["${var.a}00"]`, reasonNotShown},
+		{"common text around a move", `"p${var.b}/aws/${var.a}/logs${var.b}q"`, `"p${var.b}/${var.a}/aws/logs${var.b}q"`, reasonNotShown},
+		{"explicit number", `tonumber("${var.a}0")`, `tonumber("${var.a}00")`, reasonNotShown},
+		{"function around a template", `upper("${var.a}-x")`, `upper("${var.a}-y")`, reasonNotShown},
 		{"a removed constant", `"a"`, ``, ""},
 		{"an added constant", ``, `"a"`, ""},
 		// No caller of the base sets a variable the change adds.
@@ -274,6 +284,8 @@ func TestCollectionEvidence(t *testing.T) {
 		{"set removal", "set", `["x", var.a]`, `[var.a]`, StateUnverifiable},
 		{"set replacement", "set", `[var.a, var.b, "x"]`, `[var.a, var.b, "y"]`, StateUnverifiable},
 		{"constant set", "set", `["x"]`, `["x", "y"]`, StateCovered},
+		{"singleton set", "set", `["${var.a}-x"]`, `["${var.a}-y"]`, StateCovered},
+		{"singleton can still hide a change", "set", `["/aws/${var.a}/logs"]`, `["/${var.a}/aws/logs"]`, StateUnverifiable},
 		{"list addition", "list", `[var.a]`, `[var.a, "api.example.com"]`, StateCovered},
 		{"list replacement", "list", `[var.a, "x"]`, `[var.a, "y"]`, StateCovered},
 	} {
@@ -305,6 +317,35 @@ func TestCollectionEvidence(t *testing.T) {
 						t.Errorf("%s: trusted a list after the provider requirement changed", name)
 					}
 				}
+			}
+		})
+	}
+}
+
+// Only the outer list is known to keep every element. An object field or
+// list element may itself be a set, and number conversion can erase digits.
+func TestArgumentConversionEvidence(t *testing.T) {
+	t.Parallel()
+	const fields = `,"attributes":{"id":{"type":"string","optional":true}}}`
+	for _, c := range []struct{ name, attr, base, head, want string }{
+		{"list of sets", `"type":["list",["set","string"]]`, `[[var.a]]`, `[[var.a, "x"]]`, StateUnverifiable},
+		{"object with a set", `"type":["object",{"a":["set","string"]}]`, `{a = [var.a]}`, `{a = [var.a, "x"]}`, StateUnverifiable},
+		{"nested list", `"nested_type":{"nesting_mode":"list"` + fields, `[{id=var.a}]`, `[{id=var.a}, {id="x"}]`, StateCovered},
+		{"nested set", `"nested_type":{"nesting_mode":"set"` + fields, `[{id=var.a}]`, `[{id=var.a}, {id="x"}]`, StateUnverifiable},
+		{"number", `"type":"number"`, `"${var.a}0"`, `"${var.a}00"`, StateUnverifiable},
+		{"string with moved text", `"type":"string"`, `"/aws/${var.a}/logs"`, `"/${var.a}/aws/logs"`, StateUnverifiable},
+		{"string", `"type":"string"`, `"${var.a}0"`, `"${var.a}00"`, StateCovered},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sch := writeJSON(t, "schema.json", `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/a":{
+				"resource_schemas":{"a_b":{"version":0,"block":{"attributes":{"n":{"optional":true,`+c.attr+`}}}}}}}}`)
+			tree := func(expr string) map[string]string {
+				return map[string]string{"main.tf": evidenceVars + "resource \"a_b\" \"c\" { n = " + expr + " }\n"}
+			}
+			r := runPair(t, tree(c.base), tree(c.head), sch)
+			tr := find(t, r, "main.tf", "a_b.c", "n")
+			if got := stateByID(evalWith(t, r, ladder(t, "", evidenceCoverage)), tr.ID); got.State != c.want {
+				t.Errorf("got %s (%s), want %s", got.State, got.Reason, c.want)
 			}
 		})
 	}

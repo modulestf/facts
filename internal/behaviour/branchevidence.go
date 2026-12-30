@@ -28,14 +28,14 @@ var uncoveredReasons = []string{reasonBlock, reasonNotShown, reasonBlockArg, rea
 // showsArg returns why a planned value of an argument does not show that its
 // change is used, or "". nested is set for an argument inside a block, which the
 // plan record does not name: its own block is made, but it may be null, and
-// a removed one leaves no name. ordered rules out conversion to a set.
-func (d *decomposer) showsArg(bx, hx *exprInfo, nested, ordered bool) string {
+// a removed one leaves no name.
+func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool, shape argumentShape) string {
 	switch {
 	case hx == nil && nested:
 		return reasonBlockArg
 	case hx == nil && !fixed(d.base, bx.expr),
 		hx != nil && bx == nil && !fixed(d.head, hx.expr) && !d.keeps(nil, hx),
-		hx != nil && bx != nil && !d.used(bx, hx, ordered):
+		hx != nil && bx != nil && !d.used(bx, hx, shape):
 		return reasonNotShown
 	case hx == nil:
 		return ""
@@ -104,8 +104,11 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block, ctx *r
 			}
 			// Terraform consumes the dynamic block's for_each and labels
 			// directly. Its content can be converted by the provider schema.
-			ordered := dynamic || d.c.listArgument(ctx, append(path, name))
-			if why := d.showsArg(bx, hx, bb != nil && (!dynamic || name != "for_each"), ordered); why != "" {
+			shape := argumentShape{ordered: true, text: true}
+			if !dynamic {
+				shape = d.c.argumentShape(ctx, append(path, name))
+			}
+			if why := d.showsArg(bx, hx, bb != nil && (!dynamic || name != "for_each"), shape); why != "" {
 				return why
 			}
 		}
@@ -258,15 +261,15 @@ func madeSide(c *hclsyntax.ConditionalExpr) hclsyntax.Expression {
 // side gives, and then plans the same. Two sides of one form are compared
 // part by part; text is compared by its bytes, since a comment sign in a
 // template is text.
-func (d *decomposer) used(b, h *exprInfo, ordered bool) bool {
+func (d *decomposer) used(b, h *exprInfo, shape argumentShape) bool {
 	bp, okB := parts(b.expr)
 	hp, okH := parts(h.expr)
 	if !okB || !okH || !sameForm(b.expr, h.expr) {
 		return fixed(d.base, b.expr) && fixed(d.head, h.expr) || d.keeps(b, h)
 	}
 	// A set can discard a constant element that equals a caller's input.
-	// Order at the argument says nothing about a sequence nested inside it.
-	if _, tuple := unwrap(b.expr).(*hclsyntax.TupleConsExpr); tuple && !ordered {
+	// With one element on each side there is nothing to merge.
+	if _, tuple := unwrap(b.expr).(*hclsyntax.TupleConsExpr); tuple && !shape.ordered && (len(bp) != 1 || len(hp) != 1) {
 		return fixed(d.base, b.expr) && fixed(d.head, h.expr)
 	}
 	// The bytes of a template's text can be those of an interpolation.
@@ -280,7 +283,7 @@ func (d *decomposer) used(b, h *exprInfo, ordered bool) bool {
 		// By key: a value under another key is another part.
 		bv, hv := byKey(bp), byKey(hp)
 		for k, x := range bv {
-			if y := hv[k]; y == nil && !fixed(d.base, x) || y != nil && !same(x, y) && !d.used(&exprInfo{x, b.src}, &exprInfo{y, h.src}, false) {
+			if y := hv[k]; y == nil && !fixed(d.base, x) || y != nil && !same(x, y) && !d.used(&exprInfo{x, b.src}, &exprInfo{y, h.src}, argumentShape{}) {
 				return false
 			}
 		}
@@ -291,17 +294,35 @@ func (d *decomposer) used(b, h *exprInfo, ordered bool) bool {
 		}
 		return true
 	}
+	template, isTemplate := unwrap(b.expr).(*hclsyntax.TemplateExpr)
 	for len(bp) > 0 && len(hp) > 0 && same(bp[0], hp[0]) {
 		bp, hp = bp[1:], hp[1:]
 	}
 	for len(bp) > 0 && len(hp) > 0 && same(bp[len(bp)-1], hp[len(hp)-1]) {
 		bp, hp = bp[:len(bp)-1], hp[:len(hp)-1]
 	}
+	// Moving text across an interpolation can plan the same for one input.
+	// Even a single changed suffix can disappear when converted to a number:
+	// appending a zero to "00" and "10" has different effects.
+	if isTemplate && (max(len(bp), len(hp)) > 1 || !shape.text && numericTemplate(template)) {
+		return fixed(d.base, b.expr) && fixed(d.head, h.expr)
+	}
 	if len(bp) != len(hp) {
 		return all(bp, isFixed(d.base)) && all(hp, isFixed(d.head))
 	}
 	for i := range bp {
-		if !same(bp[i], hp[i]) && !d.used(&exprInfo{bp[i], b.src}, &exprInfo{hp[i], h.src}, false) {
+		if !same(bp[i], hp[i]) && !d.used(&exprInfo{bp[i], b.src}, &exprInfo{hp[i], h.src}, argumentShape{}) {
+			return false
+		}
+	}
+	return true
+}
+
+// numericTemplate reports whether the literal text leaves open a conversion
+// to a decimal number. Interpolations can supply any remaining digits.
+func numericTemplate(t *hclsyntax.TemplateExpr) bool {
+	for _, p := range t.Parts {
+		if x, ok := p.(*hclsyntax.LiteralValueExpr); ok && x.Val.Type().Equals(cty.String) && strings.Trim(x.Val.AsString(), "+-.0123456789eE") != "" {
 			return false
 		}
 	}

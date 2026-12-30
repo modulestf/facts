@@ -11,6 +11,9 @@ import (
 	"slices"
 	"strings"
 
+	tfjson "github.com/hashicorp/terraform-json"
+	"github.com/zclconf/go-cty/cty"
+
 	"github.com/modulestf/facts/internal/facts"
 	"github.com/modulestf/facts/internal/hclnorm"
 	"github.com/modulestf/facts/internal/schema"
@@ -290,14 +293,26 @@ func (c *classifier) decompose(dir string, changes []change) []spec {
 	return d.out
 }
 
-// listArgument reports a list at the same provider requirement on both
-// sides. Without that evidence a tuple may be converted to a set.
-func (c *classifier) listArgument(ctx *resourceCtx, p []string) bool {
+// argumentShape records which conversions the schema rules out at the
+// argument itself. Neither guarantee extends to its children.
+type argumentShape struct {
+	ordered bool // a tuple cannot collapse into a set
+	text    bool // a template cannot become a number
+}
+
+func (c *classifier) argumentShape(ctx *resourceCtx, p []string) argumentShape {
 	if ctx.requirementChanged {
-		return false
+		return argumentShape{}
 	}
 	_, f := c.schema.Lookup(schema.Query{Source: ctx.source, DataSource: ctx.mode == itemData, Type: ctx.typ, Path: p})
-	return f.Attribute != nil && f.Attribute.AttributeType.IsListType()
+	a := f.Attribute
+	if a == nil {
+		return argumentShape{}
+	}
+	if n := a.AttributeNestedType; n != nil {
+		return argumentShape{ordered: n.NestingMode == tfjson.SchemaNestingModeList}
+	}
+	return argumentShape{ordered: a.AttributeType.IsListType(), text: a.AttributeType.Equals(cty.String)}
 }
 
 // optionalComputed reports whether a changed resource argument may be

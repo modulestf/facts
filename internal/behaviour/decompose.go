@@ -736,7 +736,7 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 			}
 		}
 		if ctx != nil && !forced && slices.Contains(levelsOf[cat], LevelL4) {
-			s.reason = d.showsArg(bx, hx, len(prefix) > 0, d.c.listArgument(ctx, p))
+			s.reason = d.showsArg(bx, hx, len(prefix) > 0, d.c.argumentShape(ctx, p))
 			if blocks && s.reason == "" {
 				// The planned name can be that of the block.
 				s.reason = reasonBlock
