@@ -5,6 +5,7 @@ behaviour.null-sides
 behaviour.off-ladder-cap
 behaviour.resource-gate
 behaviour.schema-required
+claims-eval.plan-scope
 cmd:affected
 cmd:behaviour
 cmd:bundle
