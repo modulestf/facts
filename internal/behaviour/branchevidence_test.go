@@ -131,6 +131,12 @@ func TestBranchEvidence(t *testing.T) {
 		{"dropped in an added element", `[var.a]`, `[var.a, length([var.b])]`, reasonNotShown},
 		{"another form around an unchanged branch", `[try(var.a, 1)]`, `"${try(var.a, 1)}"`, reasonNotShown},
 		{"a function that keeps every value", `concat([var.a], [1])`, `concat([var.b], [1])`, reasonNotShown},
+		{"an empty string in place of an input", `"${var.a}"`, `""`, reasonNotShown},
+		{"an empty string in place of a longer template", `"${var.a}-x"`, `""`, reasonNotShown},
+		{"an empty string in place of an element", `[var.a]`, `[""]`, reasonNotShown},
+		{"null in place of an input", `var.a`, `null`, reasonNotShown},
+		{"an empty string in place of a literal", `"a"`, `""`, ""},
+		{"a string in place of an input", `var.a`, `"a"`, ""},
 		{"a tuple in a tuple", `[[var.a], 1]`, `[[var.b], 1]`, ""},
 		{"an object in an object", `{ a = { b = var.a } }`, `{ a = { b = var.b } }`, ""},
 		{"parentheses", `(var.a)`, `(var.b)`, ""},
@@ -188,7 +194,13 @@ func TestBlockArgumentEvidence(t *testing.T) {
 		{"dynamic, another label on a static block of the content", dyn("var.a", "      in \"l\" {\n      }\n"), dyn("var.a", "      in \"m\" {\n      }\n"), "dynamic.rule", reasonBlock},
 		{"added, an empty object on the other side", "", dyn("var.a ? { x = var.b } : {}", arg("1")), "dynamic.rule", ""},
 		{"added, an object on both sides", "", dyn("var.a != null ? { x = var.a } : { y = 1 }", arg("1")), "dynamic.rule", reasonNotShown},
-		{"for_each made a conditional", dyn("var.a", arg("1")), dyn("var.a ? [var.b] : []", arg("2")), "dynamic.rule", ""},
+		// The example sets var.a to true; a caller with false loses its rules.
+		{"for_each made a conditional", dyn("var.b", arg("1")), dyn("var.a ? var.b : []", arg("2")), "dynamic.rule", reasonNotShown},
+		{"for_each made a conditional behind a chain", dyn("var.b", arg("1")), dyn("var.a && var.b ? [1] : []", arg("2")), "dynamic.rule", reasonNotShown},
+		{"another condition on the for_each", dyn("var.a ? [1] : []", arg("1")), dyn("var.b ? [1] : []", arg("2")), "dynamic.rule", reasonNotShown},
+		{"an unchanged conditional for_each, and content", dyn("var.a ? [1] : []", arg("1")), dyn("var.a ? [1] : []", arg("2")), "dynamic.rule", ""},
+		{"a conditional block in place of an argument", "  rule = var.b\n", dyn("var.a ? var.b : []", arg("1")), "dynamic.rule", reasonBlock},
+		{"a static block in place of an argument", "  rule = var.b\n", static(""), "rule", reasonBlock},
 		{"dynamic, a static block added to the content", dyn("var.a", ""), dyn("var.a", "      in {\n      }\n"), "dynamic.rule", reasonBlock},
 		{"dynamic, a static block of the content in place of another", dyn("var.a", "      in {\n      }\n"), dyn("var.a", "      out {\n      }\n"), "dynamic.rule", reasonBlock},
 		{"for_each and content", dyn("var.a", arg("1")), dyn("var.b", arg("2")), "dynamic.rule", ""},
@@ -305,4 +317,62 @@ func TestSharedLocalsAreLinear(t *testing.T) {
 	b.WriteString("}\n")
 	tr, ok, why := evidence(t, b.String(), b.String()+"resource \"a_b\" \"c\" {\n  count = local.c60 ? 1 : 0\n}\n", "")
 	checkEvidence(t, tr, ok, why, "")
+}
+
+// TestExistingInstanceEvidence: the instances of a resource, data source or
+// module call the base has are never judged by a condition the example meets.
+func TestExistingInstanceEvidence(t *testing.T) {
+	t.Parallel()
+	run := func(t *testing.T, base, head string) map[string]string {
+		t.Helper()
+		tree := func(s string) map[string]string { return map[string]string{"variables.tf": evidenceVars, "main.tf": s} }
+		r := runPair(t, tree(base), tree(head), "")
+		b, err := ReadBehaviour(writeJSON(t, "behaviour.json", string(mustJSON(t, r))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr, _ := states(evalWith(t, b, ladder(t, "", evidenceCoverage)))
+		out := map[string]string{}
+		for _, x := range r.Triggers {
+			out[x.Category+" "+x.ChangeKind+" "+deref(x.Address)+" "+deref(x.Attribute)] = tr[x.ID]
+		}
+		return out
+	}
+	for name, open := range map[string]string{"resource": `resource "a_b" "c" {`, "data": `data "a_b" "c" {`, "module": "module \"x\" {\n  source = \"./x\""} {
+		for attr, sides := range map[string][2]string{
+			"count":    {"", "  count = var.a ? 1 : 0\n"},
+			"for_each": {"  for_each = var.b\n", "  for_each = var.a ? var.b : {}\n"},
+		} {
+			t.Run(name+" "+attr, func(t *testing.T) {
+				t.Parallel()
+				seen := false
+				for k, state := range run(t, open+"\n"+sides[0]+"  n = 1\n}\n", open+"\n"+sides[1]+"  n = 1\n}\n") {
+					seen = true
+					if state != StateUnverifiable {
+						t.Errorf("%s: %s", k, state)
+					}
+				}
+				if !seen {
+					t.Error("no trigger")
+				}
+			})
+		}
+	}
+	// A moved address reads as an added resource; its old address stays open.
+	for name, tc := range map[string]struct{ base, head, from string }{
+		"moved":             {"resource \"a_b\" \"old\" {\n  n = 1\n}\n", "", "a_b.old"},
+		"moved an instance": {"resource \"a_b\" \"old\" {\n  for_each = var.b\n  n = 1\n}\n", "resource \"a_b\" \"old\" {\n  for_each = var.b\n  n = 1\n}\n", "a_b.old[\"k\"]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := run(t, tc.base, tc.head+"resource \"a_b\" \"c\" {\n  count = var.a ? 1 : 0\n  n = 1\n}\nmoved {\n  from = "+tc.from+"\n  to = a_b.c[0]\n}\n")
+			open := false
+			for _, state := range got {
+				open = open || state == StateUnverifiable
+			}
+			if !open {
+				t.Errorf("no trigger is open: %v", got)
+			}
+		})
+	}
 }

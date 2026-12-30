@@ -826,7 +826,8 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 		}
 		n := len(d.out)
 		unshown := reasonBlock
-		if len(prefix) == 0 && ctx != nil && planShowsBlock(bg, hg, k) {
+		// A block in place of an argument of its name is not an added one.
+		if len(prefix) == 0 && ctx != nil && bb.Attributes[strings.TrimPrefix(k, "dynamic.")] == nil && planShowsBlock(bg, hg, k) {
 			unshown = d.showsBlock(bi.src, hi.src, first.base, first.head)
 		}
 		s := spec{addr: hi.addr, attr: attr, kind: kind, res: ctx}

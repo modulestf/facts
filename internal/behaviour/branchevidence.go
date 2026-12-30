@@ -9,6 +9,8 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/modulestf/facts/internal/facts"
 )
 
 // Reasons a plan that shows an argument or a block does not cover the change
@@ -65,7 +67,10 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 			if bx != nil && bx.key() == hx.key() {
 				continue
 			}
-			if dynamic && name == "for_each" && (bx == nil || shown(d.base, bx.expr)) && madeShown(d.head, hx.expr) {
+			// Only for a block the change adds: a caller whose inputs make
+			// nothing of a block the base has loses it, which no plan of an
+			// example that makes it shows.
+			if dynamic && name == "for_each" && bb == nil && madeShown(d.head, hx.expr) {
 				continue
 			}
 			if why := d.showsArg(bx, hx, bb != nil && (!dynamic || name != "for_each")); why != "" {
@@ -93,9 +98,10 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 }
 
 // showsWhole returns why the planned address of a resource, data source or
-// module call the change adds does not show that all of it ran, or "": it
-// holds a dynamic block, a block that runs at apply, or an argument that can hide a part of its value, other than the count
-// or for_each the planned instance decides.
+// module call the change adds does not show that all of it is used, or "": it
+// holds a dynamic block, a block that runs at apply, or an argument that can
+// hide a part of its value, other than the count or for_each the planned
+// instance decides.
 func (d *decomposer) showsWhole(h *hclsyntax.Block) string {
 	what := ""
 	var walk func(b *hclsyntax.Body, top bool)
@@ -203,8 +209,13 @@ func madeSide(c *hclsyntax.ConditionalExpr) hclsyntax.Expression {
 // planned: every node from the root of each side to each changed part, and
 // every node of that part, is on the list of parts. Two sides of one form are
 // compared part by part; text is compared by its bytes, since a comment sign
-// in a template is text.
+// in a template is text. An empty string or a null in place of an input can
+// mean unset to a provider, and an example that leaves the input unset plans
+// the same before and after, so it is not.
 func (d *decomposer) used(b, h *exprInfo) bool {
+	if v, ok := facts.Constant(h.expr); ok && (v.IsNull() || v.RawEquals(cty.StringVal(""))) && !isLiteral(b) {
+		return false
+	}
 	bp, okB := parts(b.expr)
 	hp, okH := parts(h.expr)
 	if !okB || !okH || !sameForm(b.expr, h.expr) {
