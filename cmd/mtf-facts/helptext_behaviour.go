@@ -79,15 +79,17 @@ whose two expressions are the same: any other is unverifiable, whatever the
 sweep or the claims show. Each difference is listed in
 its changes, and the ones no verified claim explains in outstanding, with complete and an evidence_digest bound to their
 observations. A trigger that selects L4 is covered when its address
-and changed attribute are in a planned example, the value planned there holds
-the changed part, and no claim of it is unverifiable. A function or an
-operator can drop the part, so a change inside one is never covered. Covered
-says that an example uses the change, not that it is safe for every caller. A merged trigger that selects both needs both. A trigger
+and changed attribute are in a planned example, no claim of it is
+unverifiable, and every caller of the base gets the same change: each changed
+part is a constant at both revisions, in no function or operator, or becomes
+an added variable whose default keeps the value. A part that reads an
+existing input is never covered, since an example can set it so that its plan
+does not move. An added resource is covered whole. Covered does not say that
+the change is safe. A merged trigger that selects both needs both. A trigger
 with follows is verified or covered only when every trigger it follows is,
 covered when one of them is; a dangling id or a cycle leaves it
-unverifiable. An inert
-entry's triggers are inert; anything else is unverifiable. Refuted
-outranks covered.
+unverifiable. An inert entry's triggers are inert; anything else is
+unverifiable. Refuted outranks covered.
 
 A record with runs needs --head-sha and --base-sha, and must name those
 commits, so a record of another run cannot decide anything.

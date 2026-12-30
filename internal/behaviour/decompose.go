@@ -92,8 +92,9 @@ type view struct {
 	unwalked bool
 	// inlined holds the locals resolved so far: see localText.
 	inlined map[string]inlined
-	// shown and chain hold what shownLocal and chainLocal decided so far.
-	shown, chain map[string]bool
+	// shown, fixed and chain hold what shownLocal, fixedLocal and chainLocal
+	// decided so far.
+	shown, fixed, chain map[string]bool
 }
 
 // viewFile is one parsed .tf file of a view.
@@ -109,7 +110,7 @@ type viewFile struct {
 // every file, so why is the first cause and limit the Limit* token only when
 // every cause it found is that one review tool limit.
 func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit string) {
-	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}, inlined: map[string]inlined{}, shown: map[string]bool{}, chain: map[string]bool{}}
+	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}, inlined: map[string]inlined{}, shown: map[string]bool{}, fixed: map[string]bool{}, chain: map[string]bool{}}
 	if t == nil {
 		return v, "", ""
 	}
@@ -736,6 +737,10 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 		}
 		if ctx != nil && !forced && slices.Contains(levelsOf[cat], LevelL4) {
 			s.reason = d.showsArg(bx, hx, len(prefix) > 0)
+			if blocks && s.reason == "" {
+				// The planned name can be that of the block.
+				s.reason = reasonBlock
+			}
 		}
 		d.add(s)
 		s.levels = nil

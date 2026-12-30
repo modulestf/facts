@@ -7,7 +7,39 @@ import (
 	"testing"
 )
 
-const evidenceVars = "variable \"a\" {\n  type = any\n}\nvariable \"b\" {\n  type = any\n}\n"
+const evidenceVars = "variable \"a\" {\n  type = any\n}\nvariable \"b\" {\n  type = any\n}\nvariable \"old\" {\n  default = null\n}\n"
+
+// addedVars are the variables the head of evidence adds.
+const addedVars = `
+variable "unset" { default = null }
+variable "word" {
+  type    = string
+  default = "a"
+}
+variable "one" { default = 1 }
+variable "text_one" {
+  type    = number
+  default = "1"
+}
+variable "off" {
+  type    = bool
+  default = false
+}
+variable "on" {
+  type    = bool
+  default = true
+}
+variable "none" {
+  type    = list(string)
+  default = []
+}
+variable "some" { default = [1] }
+variable "shaped" {
+  type    = object({ x = optional(string, "a") })
+  default = {}
+}
+variable "required" {}
+`
 
 // evidenceCoverage plans a_b.c with every name the tests use, through a
 // module call, and module.x under it.
@@ -23,9 +55,11 @@ func evidence(t *testing.T, base, head, attr string) (tr Trigger, ok bool, why s
 	tree := func(body string) map[string]string {
 		return map[string]string{"variables.tf": evidenceVars, "main.tf": body}
 	}
-	r := runPair(t, tree(base), tree(head), "")
+	after := tree(head)
+	after["added.tf"] = addedVars
+	r := runPair(t, tree(base), after, "")
 	i := slices.IndexFunc(r.Triggers, func(tr Trigger) bool {
-		return deref(tr.Attribute) == attr && slices.Contains(tr.Levels, LevelL4)
+		return tr.File == "main.tf" && deref(tr.Attribute) == attr && slices.Contains(tr.Levels, LevelL4)
 	})
 	if i < 0 {
 		t.Fatalf("no L4 trigger at %q: %s", attr, mustJSON(t, r))
@@ -45,9 +79,9 @@ func checkEvidence(t *testing.T, tr Trigger, ok bool, why, reason string) {
 // the plan cannot have left the changed part out.
 func TestBranchEvidence(t *testing.T) {
 	t.Parallel()
-	locals := "locals {\n  plain = var.b\n  either = try(var.b, 1)\n  deep = local.either\n  loop = local.loop\n  name = \"ex-${basename(path.cwd)}\"\n  flat = { x = var.a }\n  count = length([var.b])\n  table = { x = try(var.a, 1), y = 2 }\n}\n"
+	locals := "locals {\n  plain = var.b\n  either = try(var.b, 1)\n  deep = local.either\n  loop = local.loop\n  name = \"ex-${basename(path.cwd)}\"\n  flat = { x = var.a }\n  count = length([var.b])\n  empty = \"\"\n  word = \"a\"\n  also = local.word\n  fresh = var.word\n  table = { x = try(var.a, 1), y = 2 }\n}\n"
 	cases := []struct{ name, base, head, reason string }{
-		{"no branch", `var.a`, `var.b`, ""},
+		{"no branch", `var.a`, `var.b`, reasonNotShown},
 		{"a fallback changed", `try(var.a.x, "a")`, `try(var.a.x, "b")`, reasonNotShown},
 		{"the first argument of try changed", `try(var.a.x, "a")`, `try(var.a.y, "a")`, reasonNotShown},
 		{"a fallback added", `var.a`, `lookup(var.b, "x", null)`, reasonNotShown},
@@ -92,14 +126,14 @@ func TestBranchEvidence(t *testing.T) {
 		{"an index replaced by a reference", `var.a[0]`, `var.b`, reasonNotShown},
 		{"text made an interpolation", `"${var.a}try(var.b.x, 1)"`, `"${var.a}${try(var.b.x, 1)}"`, reasonNotShown},
 		{"an interpolation made text", `"${var.a}${try(var.b.x, 1)}"`, `"${var.a}try(var.b.x, 1)"`, reasonNotShown},
-		{"a reference made an interpolation", `"${var.a}var.b"`, `"${var.a}${var.b}"`, ""},
+		{"a reference made an interpolation", `"${var.a}var.b"`, `"${var.a}${var.b}"`, reasonNotShown},
 		{"text beside a directive", `"p%{ if var.a }x%{ endif }"`, `"q%{ if var.a }x%{ endif }"`, reasonNotShown},
 		{"comment text in a template", `"${var.a}#old"`, `"${var.a}#new"`, ""},
 		{"a call in a template", `"${upper(var.a)}-x"`, `"${upper(var.b)}-x"`, reasonNotShown},
-		{"a template of one part", `"${var.a}"`, `"${var.b}"`, ""},
+		{"a template of one part", `"${var.a}"`, `"${var.b}"`, reasonNotShown},
 		{"an unchanged branch laid out anew", `[try(var.a, 1), 1]`, `[try(var.a,  1), 2]`, reasonNotShown},
-		{"an object value", `{ x = var.a, y = try(var.b, 1) }`, `{ x = var.b, y = try(var.b, 1) }`, ""},
-		{"an object key", `{ x = var.a }`, `{ y = var.a }`, ""},
+		{"an object value", `{ x = var.a, y = try(var.b, 1) }`, `{ x = var.b, y = try(var.b, 1) }`, reasonNotShown},
+		{"an object key", `{ x = var.a }`, `{ y = var.a }`, reasonNotShown},
 		{"a computed object key", `{ (var.a) = 1 }`, `{ (var.b) = 1 }`, reasonNotShown},
 		{"negation", `!var.a`, `!var.b`, reasonNotShown},
 		{"a comparison", `var.a == 1`, `var.a == 2`, reasonNotShown},
@@ -107,7 +141,7 @@ func TestBranchEvidence(t *testing.T) {
 		{"a logical operator", `[var.a]`, `[var.a || var.b]`, reasonNotShown},
 		{"one side of a logical operator", `[var.a || var.b.x]`, `[var.a || var.b.y]`, reasonNotShown},
 		{"another side of an arithmetic operator", `var.a + 1`, `var.a + 2`, reasonNotShown},
-		{"a plain local", `var.a`, `local.plain`, ""},
+		{"a plain local", `var.a`, `local.plain`, reasonNotShown},
 		{"a branch behind locals", `var.a`, `local.deep`, reasonNotShown},
 		{"a local in a cycle", `var.a`, `local.loop`, reasonNotShown},
 		{"a missing local", `var.a`, `local.none`, reasonNotShown},
@@ -136,12 +170,63 @@ func TestBranchEvidence(t *testing.T) {
 		{"an empty string in place of an element", `[var.a]`, `[""]`, reasonNotShown},
 		{"null in place of an input", `var.a`, `null`, reasonNotShown},
 		{"an empty string in place of a literal", `"a"`, `""`, ""},
-		{"a string in place of an input", `var.a`, `"a"`, ""},
-		{"a tuple in a tuple", `[[var.a], 1]`, `[[var.b], 1]`, ""},
-		{"an object in an object", `{ a = { b = var.a } }`, `{ a = { b = var.b } }`, ""},
-		{"parentheses", `(var.a)`, `(var.b)`, ""},
-		{"a whole local of an object", `var.a`, `local.flat`, ""},
-		{"an added argument with no branch", ``, `var.b`, ""},
+		{"a string in place of an input", `var.a`, `"a"`, reasonNotShown},
+		{"a tuple in a tuple", `[[var.a], 1]`, `[[var.b], 1]`, reasonNotShown},
+		{"an object in an object", `{ a = { b = var.a } }`, `{ a = { b = var.b } }`, reasonNotShown},
+		{"parentheses", `(var.a)`, `(var.b)`, reasonNotShown},
+		{"a whole local of an object", `var.a`, `local.flat`, reasonNotShown},
+		{"an added argument with no branch", ``, `var.b`, reasonNotShown},
+		// The example passes what the head writes, and plans the same.
+		{"false in place of an input", `var.a`, `false`, reasonNotShown},
+		{"zero in place of an input", `var.a`, `0`, reasonNotShown},
+		{"an empty list in place of an input", `var.a`, `[]`, reasonNotShown},
+		{"an empty map in place of an input", `var.a`, `{}`, reasonNotShown},
+		{"its default in place of an input", `var.a`, `"STANDARD"`, reasonNotShown},
+		{"an input dropped from the start of a template", `"${var.a}-x"`, `"-x"`, reasonNotShown},
+		{"a constant in place of an input in an object", `{ p = var.a }`, `{ p = false }`, reasonNotShown},
+		{"a local of an empty string in place of an input", `var.a`, `local.empty`, reasonNotShown},
+		{"another input", `var.a`, `var.b`, reasonNotShown},
+		{"an input added to a template", `"${var.a}"`, `"${var.a}${var.b}"`, reasonNotShown},
+		{"an input dropped from the end of a template", `"x-${var.a}"`, `"x-"`, reasonNotShown},
+		{"an input in place of a constant", `"STANDARD"`, `var.a`, reasonNotShown},
+		{"an input dropped from a list", `[1, var.a]`, `[1]`, reasonNotShown},
+		{"an input dropped from an object", `{ x = 1, y = var.a }`, `{ x = 1 }`, reasonNotShown},
+		{"an input added to an object", `{ x = 1 }`, `{ x = 1, y = var.a }`, reasonNotShown},
+		{"a value under two keys, one new", `{ x = var.a }`, `{ x = 1, y = var.a }`, reasonNotShown},
+		{"a removed input", `var.a`, ``, reasonNotShown},
+		{"an attribute of another resource", `a_b.d.id`, `a_b.e.id`, reasonNotShown},
+		{"an attribute of a data source for a constant", `"a"`, `data.a_b.d.id`, reasonNotShown},
+		{"a path", `"a"`, `path.root`, reasonNotShown},
+		{"another constant", `"a"`, `"b"`, ""},
+		{"another constant in parentheses", `("a")`, `("b")`, ""},
+		{"a constant behind locals", `"b"`, `local.also`, ""},
+		{"a constant element beside an input", `[var.a, 1]`, `[var.a, 2]`, ""},
+		{"a constant element added beside an input", `[var.a]`, `[var.a, "x"]`, ""},
+		{"a constant element removed beside an input", `["x", var.a]`, `[var.a]`, ""},
+		{"constants in a list in a list", `[[1], var.a]`, `[[2], var.a]`, ""},
+		{"a constant in an object in an object", `{ a = { b = 1 }, c = var.a }`, `{ a = { b = 2 }, c = var.a }`, ""},
+		{"a constant key added", `{ x = var.a }`, `{ w = 1, x = var.a }`, ""},
+		{"a constant key removed", `{ w = 1, x = var.a }`, `{ x = var.a }`, ""},
+		{"the keys in another order beside a change", `{ w = 1, x = var.a }`, `{ x = var.a, w = 2 }`, ""},
+		{"text beside an input", `"${var.a}-x"`, `"${var.a}-y"`, ""},
+		{"a removed constant", `"a"`, ``, ""},
+		{"an added constant", ``, `"a"`, ""},
+		// No caller of the base sets a variable the change adds.
+		{"an input behind a local in place of a constant", `"a"`, `local.plain`, reasonNotShown},
+		{"a variable the base has, null by default", ``, `var.old`, reasonNotShown},
+		{"an added variable, null by default", ``, `var.unset`, ""},
+		{"an added variable that keeps the constant", `"a"`, `var.word`, ""},
+		{"an added variable that keeps the constant, behind locals", `local.also`, `local.fresh`, ""},
+		{"an added variable that keeps the constant, in an object", `{ x = "a", y = var.a }`, `{ x = var.word, y = var.a }`, ""},
+		{"an added variable that keeps a number", `1`, `var.one`, ""},
+		{"an added variable with another default", `"STANDARD"`, `var.word`, reasonNotShown},
+		{"an added variable with a default for no argument", ``, `var.word`, reasonNotShown},
+		{"an added variable, null in place of a constant", `"a"`, `var.unset`, reasonNotShown},
+		{"an added variable whose type converts the default", `"1"`, `var.text_one`, reasonNotShown},
+		{"an added variable in place of an input", `var.a`, `var.word`, reasonNotShown},
+		{"an added variable with no default", ``, `var.required`, reasonNotShown},
+		{"an attribute of an added variable", ``, `var.unset.x`, reasonNotShown},
+		{"an added variable in a template", `"a"`, `"${var.word}"`, reasonNotShown},
 		{"an added argument with a branch", ``, `coalesce(var.a, var.b)`, reasonNotShown},
 	}
 	for _, c := range cases {
@@ -157,6 +242,17 @@ func TestBranchEvidence(t *testing.T) {
 			checkEvidence(t, tr, ok, why, c.reason)
 		})
 	}
+	t.Run("a variable the base can declare in JSON", func(t *testing.T) {
+		t.Parallel()
+		base := map[string]string{"variables.tf": evidenceVars, "x.tf.json": "{\"variable\":{\"unset\":{}}}", "main.tf": "resource \"a_b\" \"c\" {\n}\n"}
+		head := map[string]string{"variables.tf": evidenceVars, "added.tf": addedVars, "main.tf": "resource \"a_b\" \"c\" {\n  n = var.unset\n}\n"}
+		r := runPair(t, base, head, "")
+		if !slices.ContainsFunc(r.Triggers, func(tr Trigger) bool {
+			return deref(tr.Attribute) == "n" && slices.Contains(tr.Levels, LevelL4) && deref(tr.Reason) == reasonNotShown
+		}) {
+			t.Errorf("got %s", mustJSON(t, r))
+		}
+	})
 	t.Run("a local beside a JSON file", func(t *testing.T) {
 		t.Parallel()
 		tree := func(e string) map[string]string {
@@ -180,33 +276,56 @@ func TestBlockArgumentEvidence(t *testing.T) {
 	arg := func(e string) string { return "      x = " + e + "\n" }
 	inner := "      dynamic \"in\" {\n        for_each = var.b\n        content {}\n      }\n"
 	cases := []struct{ name, base, head, attr, reason string }{
-		{"static, may be null", static(""), static(arg("var.b")), "rule.x", reasonBlockArg},
+		{"static, may be null", static(""), static(arg("var.unset")), "rule.x", reasonBlockArg},
 		{"static, never null", static(""), static(arg(`"b"`)), "rule.x", ""},
 		{"static, null", static(arg("1")), static(arg("null")), "rule.x", reasonBlockArg},
 		{"static, removed", static(arg("1")), static(""), "rule.x", reasonBlockArg},
 		{"static, a branch", static(arg("[1]")), static(arg("[try(var.a, 1)]")), "rule.x", reasonNotShown},
-		{"dynamic, may be null", dyn("var.a", ""), dyn("var.a", arg("rule.value.x")), "dynamic.rule", reasonBlockArg},
+		{"dynamic, may be null", dyn("var.a", ""), dyn("var.a", arg("var.unset")), "dynamic.rule", reasonBlockArg},
+		{"dynamic, reads the element", dyn("var.a", ""), dyn("var.a", arg("rule.value.x")), "dynamic.rule", reasonNotShown},
 		{"dynamic, never null", dyn("var.a", arg("1")), dyn("var.a", arg("2")), "dynamic.rule", ""},
 		{"dynamic, removed", dyn("var.a", arg("1")), dyn("var.a", ""), "dynamic.rule", reasonBlockArg},
 		{"dynamic, a branch", dyn("var.a", arg("[1]")), dyn("var.a", arg("[try(rule.value.x, 1)]")), "dynamic.rule", reasonNotShown},
 		{"dynamic, a branch in a static block of the content", dyn("var.a", "      in {\n        x = [1]\n      }\n"),
 			dyn("var.a", "      in {\n        x = [try(rule.value.x, 1)]\n      }\n"), "dynamic.rule", reasonNotShown},
 		{"dynamic, another label on a static block of the content", dyn("var.a", "      in \"l\" {\n      }\n"), dyn("var.a", "      in \"m\" {\n      }\n"), "dynamic.rule", reasonBlock},
-		{"added, an empty object on the other side", "", dyn("var.a ? { x = var.b } : {}", arg("1")), "dynamic.rule", ""},
+		{"added, an empty object on the other side", "", dyn("var.off ? { x = var.b } : {}", arg("1")), "dynamic.rule", ""},
 		{"added, an object on both sides", "", dyn("var.a != null ? { x = var.a } : { y = 1 }", arg("1")), "dynamic.rule", reasonNotShown},
 		// The example sets var.a to true; a caller with false loses its rules.
 		{"for_each made a conditional", dyn("var.b", arg("1")), dyn("var.a ? var.b : []", arg("2")), "dynamic.rule", reasonNotShown},
 		{"for_each made a conditional behind a chain", dyn("var.b", arg("1")), dyn("var.a && var.b ? [1] : []", arg("2")), "dynamic.rule", reasonNotShown},
+		{"for_each made a conditional off by default", dyn("[1]", arg("1")), dyn("var.off ? [1] : []", arg("1")+"      y = 2\n"), "dynamic.rule", reasonNotShown},
 		{"another condition on the for_each", dyn("var.a ? [1] : []", arg("1")), dyn("var.b ? [1] : []", arg("2")), "dynamic.rule", reasonNotShown},
 		{"an unchanged conditional for_each, and content", dyn("var.a ? [1] : []", arg("1")), dyn("var.a ? [1] : []", arg("2")), "dynamic.rule", ""},
 		{"a conditional block in place of an argument", "  rule = var.b\n", dyn("var.a ? var.b : []", arg("1")), "dynamic.rule", reasonBlock},
 		{"a static block in place of an argument", "  rule = var.b\n", static(""), "rule", reasonBlock},
 		{"dynamic, a static block added to the content", dyn("var.a", ""), dyn("var.a", "      in {\n      }\n"), "dynamic.rule", reasonBlock},
 		{"dynamic, a static block of the content in place of another", dyn("var.a", "      in {\n      }\n"), dyn("var.a", "      out {\n      }\n"), "dynamic.rule", reasonBlock},
-		{"for_each and content", dyn("var.a", arg("1")), dyn("var.b", arg("2")), "dynamic.rule", ""},
+		{"for_each and content", dyn("var.a", arg("1")), dyn("var.b", arg("2")), "dynamic.rule", reasonNotShown},
+		{"for_each and content, constants", dyn("[1]", arg("1")), dyn("[1, 2]", arg("2")), "dynamic.rule", ""},
 		{"for_each beside an unchanged branch, and content", dyn("[try(var.a, 1), 1]", arg("1")), dyn("[try(var.a, 1), 2]", arg("2")), "dynamic.rule", ""},
 		{"for_each through a function", dyn("var.a", arg("1")), dyn("toset(var.a)", arg("2")), "dynamic.rule", reasonNotShown},
-		{"added, the for_each made it", "", dyn("var.a ? [var.b] : []", arg("rule.value.x")), "dynamic.rule", ""},
+		{"added, off by default", "", dyn("var.off ? [var.b] : []", arg("rule.value.x")), "dynamic.rule", ""},
+		{"added, a chain off by default", "", dyn("var.off && var.on ? [var.b] : []", arg("rule.value.x")), "dynamic.rule", ""},
+		{"added, an empty list by default", "", dyn("var.none", arg("rule.value.x")+"      in {\n        y = var.b\n      }\n"), "dynamic.rule", ""},
+		{"added, off by default, a part of the content dropped", "", dyn("var.off ? [1] : []", arg("length([var.b])")), "dynamic.rule", reasonNotShown},
+		{"added, off by default, a function in the made side", "", dyn("var.off ? toset(var.b) : []", arg("1")), "dynamic.rule", reasonNotShown},
+		{"added, on by default", "", dyn("var.on ? [var.b] : []", arg("rule.value.x")), "dynamic.rule", reasonNotShown},
+		{"added, a chain on by default", "", dyn("var.on && var.on ? [1] : []", arg("var.b")), "dynamic.rule", reasonNotShown},
+		{"added, made when off", "", dyn("var.off ? [] : [1]", arg("var.b")), "dynamic.rule", reasonNotShown},
+		{"added, an element by default", "", dyn("var.some", arg("rule.value")), "dynamic.rule", reasonNotShown},
+		{"added, an object with attributes by default", "", dyn("var.shaped", arg("rule.value")), "dynamic.rule", reasonNotShown},
+		{"added, null by default", "", dyn("var.unset", arg("1")), "dynamic.rule", reasonNotShown},
+		// A caller can leave an input null, which fails the plan.
+		{"added, an input in the chain", "", dyn("var.off && var.a ? [1] : []", arg("1")), "dynamic.rule", reasonNotShown},
+		{"added, an input decides the for_each", "", dyn("var.a ? [1] : []", arg("1")), "dynamic.rule", reasonNotShown},
+		{"added, an input is the for_each", "", dyn("var.a", arg("1")), "dynamic.rule", reasonNotShown},
+		{"added, constants", "", dyn("[1]", arg("1")), "dynamic.rule", ""},
+		{"added, a constant for_each and an input", "", dyn("[1]", arg("var.b")), "dynamic.rule", reasonNotShown},
+		{"added static, constants", "", static(arg("1")), "rule", ""},
+		{"added static, an input", "", static(arg("var.b")), "rule", reasonNotShown},
+		{"added static, an added variable null by default", "", static(arg("var.unset")), "rule", ""},
+		{"a removed argument beside a block of its name", "  rule = []\n" + dyn("var.a", ""), dyn("var.a", ""), "rule", reasonBlock},
 		{"added, a comparison decides the for_each", "", dyn("var.a != null ? [var.a] : []", arg("rule.value.x")), "dynamic.rule", reasonNotShown},
 		{"added, a branch in the content", "", dyn("var.a", arg("try(rule.value.x, null)")), "dynamic.rule", reasonNotShown},
 		{"added, a branch in the made side", "", dyn("var.a != null ? try([var.a.x], [1]) : []", arg("1")), "dynamic.rule", reasonNotShown},

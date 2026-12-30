@@ -16,7 +16,7 @@ import (
 // Reasons a plan that shows an argument or a block does not cover the change
 // to it. The trigger keeps L4, as with reasonBlock; covered refuses it.
 const (
-	reasonNotShown = "a part of the changed expression can be missing from the value it gives, and a plan does not show whether it is used"
+	reasonNotShown = "the changed part is not a constant at both revisions, so an example can plan the same while another caller does not"
 	reasonBlockArg = "a plan names the block, which does not show that this argument of it had a value"
 	// reasonWhole is followed by the part that decides it.
 	reasonWhole = "a planned address does not show that every part of an added block is used: "
@@ -33,10 +33,12 @@ func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool) string {
 	switch {
 	case hx == nil && nested:
 		return reasonBlockArg
+	case hx == nil && !fixed(d.base, bx.expr),
+		hx != nil && bx == nil && !fixed(d.head, hx.expr) && !d.keeps(nil, hx),
+		hx != nil && bx != nil && !d.used(bx, hx):
+		return reasonNotShown
 	case hx == nil:
 		return ""
-	case bx == nil && !shown(d.head, hx.expr) || bx != nil && !d.used(bx, hx):
-		return reasonNotShown
 	case nested && !neverNull(hx.expr):
 		return reasonBlockArg
 	}
@@ -53,6 +55,7 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 		}
 		return &exprInfo{b.Attributes[name].Expr, src}
 	}
+	unmade := false
 	var walk func(bb, hb *hclsyntax.Body, dynamic bool) string
 	walk = func(bb, hb *hclsyntax.Body, dynamic bool) string {
 		if bb != nil {
@@ -67,11 +70,14 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 			if bx != nil && bx.key() == hx.key() {
 				continue
 			}
-			// Only for a block the change adds: a caller whose inputs make
-			// nothing of a block the base has loses it, which no plan of an
-			// example that makes it shows.
-			if dynamic && name == "for_each" && bb == nil && madeShown(d.head, hx.expr) {
+			// No caller of the base has a block that the defaults of added
+			// variables make none of, whatever its content reads. The made
+			// side of its for_each is then never evaluated for them.
+			if unmade && (shown(d.head, hx.expr) || dynamic && name == "for_each" && madeShown(d.head, hx.expr)) {
 				continue
+			}
+			if bb == nil && dynamic && name == "for_each" && !fixed(d.head, hx.expr) {
+				return reasonNotShown // a null default is no missing argument here: it fails the plan
 			}
 			if why := d.showsArg(bx, hx, bb != nil && (!dynamic || name != "for_each")); why != "" {
 				return why
@@ -93,6 +99,9 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 			}
 		}
 		return ""
+	}
+	if b == nil && h.Type == "dynamic" && h.Body.Attributes["for_each"] != nil {
+		unmade = d.emptyByDefault(h.Body.Attributes["for_each"].Expr)
 	}
 	return walk(bodyOf(b), h.Body, h.Type == "dynamic")
 }
@@ -205,25 +214,41 @@ func madeSide(c *hclsyntax.ConditionalExpr) hclsyntax.Expression {
 	return nil
 }
 
-// used reports a change of an expression that is in its value wherever that is
-// planned: every node from the root of each side to each changed part, and
-// every node of that part, is on the list of parts. Two sides of one form are
-// compared part by part; text is compared by its bytes, since a comment sign
-// in a template is text. An empty string or a null in place of an input can
-// mean unset to a provider, and an example that leaves the input unset plans
-// the same before and after, so it is not.
+// used reports a change of an expression that every caller of the base gets
+// alike, and that is in the value: every node from the root of each side to
+// each changed part is on the list of parts, and each changed part is fixed at
+// both revisions, or keeps the value a caller of the base has. A part that
+// reads an input is neither: an example can set the input to what the other
+// side gives, and then plans the same. Two sides of one form are compared
+// part by part; text is compared by its bytes, since a comment sign in a
+// template is text.
 func (d *decomposer) used(b, h *exprInfo) bool {
-	if v, ok := facts.Constant(h.expr); ok && (v.IsNull() || v.RawEquals(cty.StringVal(""))) && !isLiteral(b) {
-		return false
-	}
 	bp, okB := parts(b.expr)
 	hp, okH := parts(h.expr)
 	if !okB || !okH || !sameForm(b.expr, h.expr) {
-		return shown(d.base, b.expr) && shown(d.head, h.expr)
+		return fixed(d.base, b.expr) && fixed(d.head, h.expr) || d.keeps(b, h)
 	}
 	// The bytes of a template's text can be those of an interpolation.
 	same := func(x, y hclsyntax.Expression) bool {
 		return sameForm(x, y) && bytes.Equal(x.Range().SliceBytes(b.src), y.Range().SliceBytes(h.src))
+	}
+	isFixed := func(v *view) func(hclsyntax.Expression) bool {
+		return func(e hclsyntax.Expression) bool { return fixed(v, e) }
+	}
+	if _, object := unwrap(b.expr).(*hclsyntax.ObjectConsExpr); object {
+		// By key: a value under another key is another part.
+		bv, hv := byKey(bp), byKey(hp)
+		for k, x := range bv {
+			if y := hv[k]; y == nil && !fixed(d.base, x) || y != nil && !same(x, y) && !d.used(&exprInfo{x, b.src}, &exprInfo{y, h.src}) {
+				return false
+			}
+		}
+		for k, y := range hv {
+			if bv[k] == nil && !fixed(d.head, y) {
+				return false
+			}
+		}
+		return true
 	}
 	for len(bp) > 0 && len(hp) > 0 && same(bp[0], hp[0]) {
 		bp, hp = bp[1:], hp[1:]
@@ -232,8 +257,7 @@ func (d *decomposer) used(b, h *exprInfo) bool {
 		bp, hp = bp[:len(bp)-1], hp[:len(hp)-1]
 	}
 	if len(bp) != len(hp) {
-		return !slices.ContainsFunc(bp, func(e hclsyntax.Expression) bool { return !shown(d.base, e) }) &&
-			!slices.ContainsFunc(hp, func(e hclsyntax.Expression) bool { return !shown(d.head, e) })
+		return all(bp, isFixed(d.base)) && all(hp, isFixed(d.head))
 	}
 	for i := range bp {
 		if !same(bp[i], hp[i]) && !d.used(&exprInfo{bp[i], b.src}, &exprInfo{hp[i], h.src}) {
@@ -283,32 +307,150 @@ func parts(e hclsyntax.Expression) ([]hclsyntax.Expression, bool) {
 	return nil, false
 }
 
+// byKey returns the values of the parts of an object by their keys.
+func byKey(ps []hclsyntax.Expression) map[string]hclsyntax.Expression {
+	out := make(map[string]hclsyntax.Expression, len(ps)/2)
+	for i := 0; i+1 < len(ps); i += 2 {
+		name, _ := staticKey(ps[i]) // parts returns static keys only
+		out[cty.StringVal(name).AsString()] = ps[i+1]
+	}
+	return out
+}
+
+func all(es []hclsyntax.Expression, is func(hclsyntax.Expression) bool) bool {
+	return !slices.ContainsFunc(es, func(e hclsyntax.Expression) bool { return !is(e) })
+}
+
 // shown reports an expression whose value holds every part of it: a literal, a
 // reference with no index, or a form of parts with only such parts. A local
 // is read through its own expression in v; one the view cannot answer for,
 // or of which only an attribute is read, is not.
 func shown(v *view, e hclsyntax.Expression) bool {
+	if x, ok := unwrap(e).(*hclsyntax.ScopeTraversalExpr); ok && x.Traversal.RootName() != "local" {
+		return !slices.ContainsFunc(x.Traversal[1:], func(step hcl.Traverser) bool {
+			_, attr := step.(hcl.TraverseAttr)
+			return !attr
+		})
+	}
+	return onlyParts(v, e, v.shownLocal, shown)
+}
+
+// fixed is shown for an expression that reads no input, no other object and
+// nothing else a caller can change: literals, in place or behind whole locals.
+func fixed(v *view, e hclsyntax.Expression) bool { return onlyParts(v, e, v.fixedLocal, fixed) }
+
+// onlyParts is what shown and fixed share: a literal, a whole local that is, and
+// a form of parts with only such parts.
+func onlyParts(v *view, e hclsyntax.Expression, local func(string) bool, is func(*view, hclsyntax.Expression) bool) bool {
 	switch x := unwrap(e).(type) {
 	case *hclsyntax.LiteralValueExpr, *hclsyntax.ObjectConsKeyExpr:
 		return true // parts returns static keys only
 	case *hclsyntax.ScopeTraversalExpr:
-		for _, step := range x.Traversal[1:] {
-			if _, attr := step.(hcl.TraverseAttr); !attr {
-				return false
-			}
-		}
-		if x.Traversal.RootName() != "local" {
-			return true
-		}
-		return len(x.Traversal) == 2 && v.shownLocal(attrName(x.Traversal[1]))
+		name, ok := wholeRef(x, "local")
+		return ok && local(name)
 	}
 	ps, ok := parts(e)
-	return ok && !slices.ContainsFunc(ps, func(p hclsyntax.Expression) bool { return !shown(v, p) })
+	return ok && all(ps, func(p hclsyntax.Expression) bool { return is(v, p) })
 }
 
-// shownLocal is shown for a local and chainLocal is allTrue for one, each
-// decided once per view.
+// wholeRef returns the name a reference to a whole local or variable reads.
+func wholeRef(e hclsyntax.Expression, root string) (string, bool) {
+	x, ok := unwrap(e).(*hclsyntax.ScopeTraversalExpr)
+	if !ok || x.Traversal.RootName() != root || len(x.Traversal) != 2 {
+		return "", false
+	}
+	a, ok := x.Traversal[1].(hcl.TraverseAttr)
+	return a.Name, ok
+}
+
+// behind returns the expression behind a whole local, through every local on
+// the way, or e itself.
+func behind(v *view, e hclsyntax.Expression) hclsyntax.Expression {
+	for range v.items {
+		name, ok := wholeRef(e, "local")
+		if !ok || v.unwalked || v.items["local."+name] == nil {
+			break
+		}
+		e = v.items["local."+name].attr.Expr
+	}
+	return unwrap(e)
+}
+
+// keeps reports a head side that is a variable the change adds, whole, whose
+// default is what the base side gives, null for a nil b: no caller of the base
+// sets it, so none gets another value. Any other default refuses, since an
+// example can set the variable to the old value and hide the new default.
+func (d *decomposer) keeps(b, h *exprInfo) bool {
+	def, ok := d.newDefault(behind(d.head, h.expr))
+	if !ok {
+		return false
+	}
+	was := cty.NullVal(cty.DynamicPseudoType)
+	if b != nil {
+		if was, ok = facts.Constant(behind(d.base, b.expr)); !ok {
+			return false
+		}
+	}
+	return def.IsNull() && was.IsNull() || def.Type().IsPrimitiveType() && def.RawEquals(was)
+}
+
+// newDefault returns the default of a variable the change adds, when e is that
+// whole variable and its type leaves the default as written: null, a string,
+// number or bool of the declared type, or a list or map.
+func (d *decomposer) newDefault(e hclsyntax.Expression) (cty.Value, bool) {
+	name, ok := wholeRef(e, "var")
+	it := d.head.items["variable."+name]
+	if !ok || it == nil || d.base.items["variable."+name] != nil || d.base.unwalked || d.head.unwalked || it.block.Body.Attributes["default"] == nil {
+		return cty.NilVal, false
+	}
+	def, ok := facts.Constant(it.block.Body.Attributes["default"].Expr)
+	if !ok || def.IsNull() {
+		return def, ok
+	}
+	ty := cty.DynamicPseudoType
+	if a := it.block.Body.Attributes["type"]; a != nil {
+		if ty, ok = facts.TypeConstraint(a.Expr); !ok {
+			return cty.NilVal, false
+		}
+	}
+	if def.Type().IsPrimitiveType() {
+		return def, ty == cty.DynamicPseudoType || ty.Equals(def.Type())
+	}
+	return def, ty == cty.DynamicPseudoType || ty.IsCollectionType()
+}
+
+// emptyByDefault reports a for_each that makes nothing while every variable the
+// change adds has its default: such a variable, or a conditional its condition,
+// a chain of && of them included, sends to an empty side.
+func (d *decomposer) emptyByDefault(e hclsyntax.Expression) bool {
+	e = behind(d.head, e)
+	if c, ok := e.(*hclsyntax.ConditionalExpr); ok {
+		made := madeSide(c)
+		return made != nil && made == c.TrueResult && d.falseByDefault(c.Condition)
+	}
+	def, ok := d.newDefault(e)
+	return ok && !def.IsNull() && !def.Type().IsPrimitiveType() && def.LengthInt() == 0
+}
+
+// falseByDefault reports a condition that is false for every caller of the
+// base: a variable the change adds that is false by default, or a chain of &&
+// of added variables, the first of which is. An input in the chain refuses: a
+// caller can leave it null, which fails the plan.
+func (d *decomposer) falseByDefault(e hclsyntax.Expression) bool {
+	e = behind(d.head, e)
+	if x, ok := e.(*hclsyntax.BinaryOpExpr); ok && x.Op == hclsyntax.OpLogicalAnd {
+		def, added := d.newDefault(behind(d.head, x.RHS))
+		return added && def.Type() == cty.Bool && !def.IsNull() && d.falseByDefault(x.LHS)
+	}
+	def, ok := d.newDefault(e)
+	return ok && def.RawEquals(cty.False)
+}
+
+// shownLocal is shown for a local, fixedLocal is fixed for one and chainLocal
+// is allTrue for one, each decided once per view.
 func (v *view) shownLocal(name string) bool { return v.decide(v.shown, name, shown) }
+
+func (v *view) fixedLocal(name string) bool { return v.decide(v.fixed, name, fixed) }
 
 func (v *view) chainLocal(name string) bool { return v.decide(v.chain, name, allTrue) }
 
