@@ -118,6 +118,22 @@ func TestExampleVersionFloorNeedsSeal(t *testing.T) {
 		}
 		assertExampleFloor(t, r, false)
 	})
+	t.Run("the mark alone does not settle a floor", func(t *testing.T) {
+		unsatisfied := "terraform { required_version = \"= 0.0.0\" }\n"
+		o := floorOptions(t, map[string]string{floorFile: floorBase}, map[string]string{floorFile: unsatisfied})
+		r, err := Run(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertExampleFloor(t, r, true)
+		l := &Ladder{Coverage: Coverage{Class: "complete", Examples: []CoverageExample{
+			{Dir: "examples/demo", Head: "init-failed"},
+		}}}
+		state := evalTrigger(r.Triggers[0], l, nil, nil, map[string]bool{}, false)
+		if state.State != StateUnverifiable {
+			t.Fatalf("a floor with no head plan is %s, want unverifiable", state.State)
+		}
+	})
 	t.Run("a category merged with the floor", func(t *testing.T) {
 		o := floorOptions(t, map[string]string{floorFile: floorBase}, map[string]string{floorFile: floorHead})
 		r, err := Run(o)
