@@ -1,3 +1,12 @@
+## [0.23.8](https://github.com/modulestf/facts/compare/v0.23.7...v0.23.8) (2026-12-30)
+
+
+### Bug Fixes
+
+* **behaviour:** Hold an added local or output to the sweep rule ([#181](https://github.com/modulestf/facts/issues/181)) ([4fa7be7](https://github.com/modulestf/facts/commit/4fa7be7b6ed0a4fdb8dfe3b5567d61318443ca1d)), closes [#176](https://github.com/modulestf/facts/issues/176) [#176](https://github.com/modulestf/facts/issues/176) [#176](https://github.com/modulestf/facts/issues/176)
+
+
+
 ## [0.23.7](https://github.com/modulestf/facts/compare/v0.23.6...v0.23.7) (2026-12-30)
 
 
