@@ -319,7 +319,7 @@ func orderStates(ty cty.Type) []caseState {
 	st := []caseState{{"duplicate", CaseInput{Value: raw([]any{a, a})}}}
 	// A set needs one concrete element type. When any occurs inside
 	// it, the two samples need not unify after Terraform conversion.
-	if !(ty.IsSetType() && el.HasDynamicTypes()) && !jsonEqual(raw(a), raw(b)) {
+	if (!ty.IsSetType() || !el.HasDynamicTypes()) && !jsonEqual(raw(a), raw(b)) {
 		st = append([]caseState{{"two", CaseInput{Value: raw([]any{a, b})}}}, st...)
 	}
 	return st
