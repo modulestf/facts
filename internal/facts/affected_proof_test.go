@@ -91,10 +91,12 @@ func TestAffectedOutOfReachNeedsSnapshots(t *testing.T) {
 	assertReachExample(t, r, ReasonAll, "", false)
 
 	o.Base, o.Diff = base, ""
-	// The link exists only at the base. It could have made another path
-	// stand for the changed file, which a head-only check would miss.
-	if err := os.Symlink(reachExample, filepath.Join(base, "alias")); err != nil {
-		t.Fatal(err)
+	// An unchanged alias can let a read reach a changed file by another
+	// path. Its absence from Changed does not close the graph.
+	for _, tree := range []string{base, head} {
+		if err := os.Symlink(reachExample, filepath.Join(tree, "alias")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	r, err = Affected(o)
 	if err != nil {
