@@ -125,7 +125,7 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block, ctx *r
 		if bb != nil && len(hb.Blocks) > 1 {
 			bg, hg := groups(bb), groups(hb)
 			for k, group := range hg {
-				if len(group) > 1 && d.c.mayMerge(ctx, append(path, k), bg, hg) {
+				if d.c.mayMerge(ctx, append(path, k), bg, hg) {
 					if _, _, same := firstDiff(bsrc, hsrc, bg[k], group); !same {
 						return reasonSiblings
 					}

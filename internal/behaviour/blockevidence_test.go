@@ -146,11 +146,12 @@ func TestBlockEvidence(t *testing.T) {
 func TestSiblingEvidence(t *testing.T) {
 	t.Parallel()
 	const (
-		first   = "  rule { id = \"first\" }\n"
-		second  = "  rule { id = \"second\" }\n"
-		input   = "  rule { id = var.a }\n"
-		dynamic = "  dynamic \"rule\" {\n    for_each = var.a\n    content { id = rule.value }\n  }\n"
-		escape  = "  _ {\n" + input + "  }\n"
+		first      = "  rule { id = \"first\" }\n"
+		second     = "  rule { id = \"second\" }\n"
+		input      = "  rule { id = var.a }\n"
+		dynamic    = "  dynamic \"rule\" {\n    for_each = var.a\n    content { id = rule.value }\n  }\n"
+		dynLiteral = "  dynamic \"rule\" {\n    for_each = [1]\n    content { id = 1 }\n  }\n"
+		escape     = "  _ {\n" + input + "  }\n"
 	)
 	outer := func(s string) string { return "  rule {\n" + strings.ReplaceAll(s, "rule", "inner") + "  }\n" }
 	content := func(s string) string {
@@ -176,7 +177,8 @@ func TestSiblingEvidence(t *testing.T) {
 		{"inner set", "list", outer(input + first), outer(input + second), "rule.inner.id", reasonSiblings},
 		{"inner list", "set", outer(input + first), outer(input + second), "rule.inner.id", ""},
 		{"outer set", "set", outer(first) + outer(input), outer(second) + outer(input), "rule.inner.id", reasonSiblings},
-		{"inner dynamic", "set", first + outer(dynamic), second + outer(dynamic), "rule.id", reasonSiblings},
+		{"inner dynamic", "set", first + outer(dynLiteral), second + outer(dynLiteral), "rule.id", reasonSiblings},
+		{"null remains unshown", "set", first + input, "  rule { id = null }\n" + input, "rule.id", reasonBlockArg},
 		{"unchanged inner set", "list", content(input + first + "  other { n = 1 }\n"), content(input + first + "  other { n = 2 }\n"), "dynamic.rule", ""},
 		{"dynamic content", "list", content(input + first), content(input + second), "dynamic.rule", reasonSiblings},
 		{"dynamic content list", "set", content(input + first), content(input + second), "dynamic.rule", ""},
