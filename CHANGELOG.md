@@ -1,3 +1,12 @@
+## [0.23.7](https://github.com/modulestf/facts/compare/v0.23.6...v0.23.7) (2026-12-30)
+
+
+### Bug Fixes
+
+* build typed sweep cases for optional object attributes ([#175](https://github.com/modulestf/facts/issues/175)) ([dc57b0c](https://github.com/modulestf/facts/commit/dc57b0c789a72e1debb104709511671974c4298c))
+
+
+
 ## [0.23.6](https://github.com/modulestf/facts/compare/v0.23.5...v0.23.6) (2026-12-30)
 
 
