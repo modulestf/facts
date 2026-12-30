@@ -1,3 +1,12 @@
+## [0.23.6](https://github.com/modulestf/facts/compare/v0.23.5...v0.23.6) (2026-12-30)
+
+
+### Bug Fixes
+
+* **behaviour:** Do not cover a change a plan can have left out ([#178](https://github.com/modulestf/facts/issues/178)) ([78e0b3b](https://github.com/modulestf/facts/commit/78e0b3b6f8f54c46e01c66360eb916fb85269ce8)), closes [#172](https://github.com/modulestf/facts/issues/172)
+
+
+
 ## [0.23.5](https://github.com/modulestf/facts/compare/v0.23.4...v0.23.5) (2026-12-29)
 
 
