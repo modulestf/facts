@@ -55,6 +55,23 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 		}
 		return &exprInfo{b.Attributes[name].Expr, src}
 	}
+	// Only labels and content see the iterator. A changed for_each can
+	// change even a byte-identical read, such as var.map[rule.value].
+	// An iterator named local or var hides the module binding that fixed
+	// and keeps would otherwise consult for a changed expression.
+	var iterator string
+	var eachChanged bool
+	if b != nil && h.Type == "dynamic" {
+		bf, hf := forEachOf(b, bsrc), forEachOf(h, hsrc)
+		if bf == nil || hf == nil || len(h.Labels) != 1 {
+			return reasonNotShown
+		}
+		eachChanged = bf.key() != hf.key()
+		iterator = h.Labels[0]
+		if it := h.Body.Attributes["iterator"]; it != nil {
+			iterator = hcl.ExprAsKeyword(it.Expr)
+		}
+	}
 	unmade := false
 	var walk func(bb, hb *hclsyntax.Body, dynamic bool) string
 	walk = func(bb, hb *hclsyntax.Body, dynamic bool) string {
@@ -67,7 +84,13 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 		}
 		for _, name := range sortedAttrNames(hb) {
 			bx, hx := side(bb, name, bsrc), side(hb, name, hsrc)
-			if bx != nil && bx.key() == hx.key() {
+			same := bx != nil && bx.key() == hx.key()
+			shadows := !same && (iterator == "local" || iterator == "var")
+			if (!dynamic || name == "labels") && (eachChanged || shadows) &&
+				(readsIterator(bx, iterator) || readsIterator(hx, iterator)) {
+				return reasonNotShown
+			}
+			if same {
 				continue
 			}
 			// No caller of the base has a block that the defaults of added
@@ -104,6 +127,12 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 		unmade = d.emptyByDefault(h.Body.Attributes["for_each"].Expr)
 	}
 	return walk(bodyOf(b), h.Body, h.Type == "dynamic")
+}
+
+func readsIterator(x *exprInfo, name string) bool {
+	return x != nil && slices.ContainsFunc(x.expr.Variables(), func(tr hcl.Traversal) bool {
+		return tr.RootName() == name
+	})
 }
 
 // showsWhole returns why the planned address of a resource, data source or

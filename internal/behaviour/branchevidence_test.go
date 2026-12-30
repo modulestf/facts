@@ -45,7 +45,7 @@ variable "required" {}
 // module call, and module.x under it.
 const evidenceCoverage = `{"class":"complete","examples":[{"dir":"examples/a","head":"planned","base":null,
   "addresses":["module.m.a_b.c","module.m.data.a_b.c","module.m.module.x.a_b.d"],
-  "attributes":{"module.m.a_b.c":["n","rule"]},"module_calls":{"m":"."}}]}`
+  "attributes":{"module.m.a_b.c":["n","rule","local"]},"module_calls":{"m":"."}}]}`
 
 // evidenceState runs one change of main.tf and returns the L4 trigger at
 // attr, "" for the block as a whole, and whether the plan covers it: other
@@ -274,17 +274,28 @@ func TestBlockArgumentEvidence(t *testing.T) {
 		return "  dynamic \"rule\" {\n    for_each = " + each + "\n    content {\n      k = 1\n" + body + "    }\n  }\n"
 	}
 	arg := func(e string) string { return "      x = " + e + "\n" }
+	nested := func(body string) string { return "      in {\n" + body + "      }\n" }
+	labelled := func(each, k string) string {
+		return "  dynamic \"rule\" {\n    for_each = " + each + "\n    labels = [var.b[rule.value]]\n    content { k = " + k + " }\n  }\n"
+	}
 	inner := "      dynamic \"in\" {\n        for_each = var.b\n        content {}\n      }\n"
 	cases := []struct{ name, base, head, attr, reason string }{
 		{"static, may be null", static(""), static(arg("var.unset")), "rule.x", reasonBlockArg},
 		{"static, never null", static(""), static(arg(`"b"`)), "rule.x", ""},
 		{"static, null", static(arg("1")), static(arg("null")), "rule.x", reasonBlockArg},
 		{"static, removed", static(arg("1")), static(""), "rule.x", reasonBlockArg},
+		{"nested, null", static(nested(arg("1"))), static(nested(arg("null"))), "rule.in.x", reasonBlockArg},
+		{"nested, removed", static(nested(arg("1"))), static(nested("")), "rule.in.x", reasonBlockArg},
+		{"nested, input", static(nested(arg("1"))), static(nested(arg("var.old"))), "rule.in.x", reasonNotShown},
 		{"static, a branch", static(arg("[1]")), static(arg("[try(var.a, 1)]")), "rule.x", reasonNotShown},
 		{"dynamic, may be null", dyn("var.a", ""), dyn("var.a", arg("var.unset")), "dynamic.rule", reasonBlockArg},
 		{"dynamic, reads the element", dyn("var.a", ""), dyn("var.a", arg("rule.value.x")), "dynamic.rule", reasonNotShown},
 		{"dynamic, never null", dyn("var.a", arg("1")), dyn("var.a", arg("2")), "dynamic.rule", ""},
 		{"dynamic, removed", dyn("var.a", arg("1")), dyn("var.a", ""), "dynamic.rule", reasonBlockArg},
+		{"dynamic, null", dyn("var.a", arg("1")), dyn("var.a", arg("null")), "dynamic.rule", reasonBlockArg},
+		{"dynamic, nested null", dyn("var.a", nested(arg("1"))), dyn("var.a", nested(arg("null"))), "dynamic.rule", reasonBlockArg},
+		{"dynamic, nested removed", dyn("var.a", nested(arg("1"))), dyn("var.a", nested("")), "dynamic.rule", reasonBlockArg},
+		{"dynamic, conditional, null", dyn("var.a ? [1] : []", arg("1")), dyn("var.a ? [1] : []", arg("null")), "dynamic.rule", reasonBlockArg},
 		{"dynamic, a branch", dyn("var.a", arg("[1]")), dyn("var.a", arg("[try(rule.value.x, 1)]")), "dynamic.rule", reasonNotShown},
 		{"dynamic, a branch in a static block of the content", dyn("var.a", "      in {\n        x = [1]\n      }\n"),
 			dyn("var.a", "      in {\n        x = [try(rule.value.x, 1)]\n      }\n"), "dynamic.rule", reasonNotShown},
@@ -303,6 +314,10 @@ func TestBlockArgumentEvidence(t *testing.T) {
 		{"dynamic, a static block of the content in place of another", dyn("var.a", "      in {\n      }\n"), dyn("var.a", "      out {\n      }\n"), "dynamic.rule", reasonBlock},
 		{"for_each and content", dyn("var.a", arg("1")), dyn("var.b", arg("2")), "dynamic.rule", reasonNotShown},
 		{"for_each and content, constants", dyn("[1]", arg("1")), dyn("[1, 2]", arg("2")), "dynamic.rule", ""},
+		{"for_each changes the label", labelled("[1]", "1"), labelled("[2]", "2"), "dynamic.rule", reasonNotShown},
+		{"for_each missing at base", "  dynamic \"rule\" {\n    content {}\n  }\n", dyn("[1]", ""), "dynamic.rule", reasonNotShown},
+		{"for_each missing at head", dyn("[1]", ""), "  dynamic \"rule\" {\n    content {}\n  }\n", "dynamic.rule", reasonNotShown},
+		{"missing iterator label", "  dynamic \"a\" \"b\" { for_each = [1] }\n", "  dynamic { for_each = [1] }\n", "dynamic", reasonNotShown},
 		{"for_each beside an unchanged branch, and content", dyn("[try(var.a, 1), 1]", arg("1")), dyn("[try(var.a, 1), 2]", arg("2")), "dynamic.rule", ""},
 		{"for_each through a function", dyn("var.a", arg("1")), dyn("toset(var.a)", arg("2")), "dynamic.rule", reasonNotShown},
 		{"added, off by default", "", dyn("var.off ? [var.b] : []", arg("rule.value.x")), "dynamic.rule", ""},
@@ -339,6 +354,46 @@ func TestBlockArgumentEvidence(t *testing.T) {
 			t.Parallel()
 			body := func(b string) string { return "resource \"a_b\" \"c\" {\n" + b + "}\n" }
 			tr, ok, why := evidence(t, body(c.base), body(c.head), c.attr)
+			checkEvidence(t, tr, ok, why, c.reason)
+		})
+	}
+}
+
+// TestIteratorEvidence: an example with a single "a" element can plan the
+// same while another caller passes "b". The iterator can hide a module local
+// or variable, or select another value in otherwise unchanged content.
+func TestIteratorEvidence(t *testing.T) {
+	t.Parallel()
+	block := func(label, iterator, each, body string) string {
+		if iterator != "" {
+			iterator = "    iterator = " + iterator + "\n"
+		}
+		return "locals { value = \"a\" }\nresource \"a_b\" \"c\" {\n  dynamic \"" + label + "\" {\n" +
+			iterator + "    for_each = " + each + "\n    content {\n" + body + "    }\n  }\n}\n"
+	}
+	const (
+		literal = "      x = [\"a\"]\n"
+		local   = "      x = [local.value]\n"
+		lookup  = "      in {\n        x = var.b[rule.value]\n      }\n"
+	)
+	for _, c := range []struct{ name, label, iterator, before, after, base, head, reason string }{
+		{"local at base", "rule", "local", "var.a", "var.a", local, literal, reasonNotShown},
+		{"local at head", "rule", "local", "var.a", "var.a", literal, local, reasonNotShown},
+		{"implicit local", "local", "", "var.a", "var.a", literal, local, reasonNotShown},
+		{"variable default", "rule", "var", "var.a", "var.a", literal, "      x = [var.value]\n", reasonNotShown},
+		{"changed element", "rule", "", `["a"]`, `["b"]`, lookup + "      k = 1\n", lookup + "      k = 1.0\n", reasonNotShown},
+		{"same element", "rule", "", "var.a", "var.a", lookup + "      k = 1\n", lookup + "      k = 2\n", ""},
+		{"same shadowed read", "rule", "local", "var.a", "var.a", local + "      k = 1\n", local + "      k = 2\n", ""},
+		{"iterator outside its scope", "rule", "var", "[var.a, 1]", "[var.a, 2]", literal, "      x = [\"b\"]\n", ""},
+		{"module local", "rule", "item", "var.a", "var.a", literal, local, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before := block(c.label, c.iterator, c.before, c.base)
+			after := block(c.label, c.iterator, c.after, c.head)
+			if c.iterator == "var" {
+				after += "variable \"value\" { default = \"a\" }\n"
+			}
+			tr, ok, why := evidence(t, before, after, "dynamic."+c.label)
 			checkEvidence(t, tr, ok, why, c.reason)
 		})
 	}
