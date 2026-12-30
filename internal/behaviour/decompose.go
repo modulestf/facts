@@ -736,7 +736,7 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 			}
 		}
 		if ctx != nil && !forced && slices.Contains(levelsOf[cat], LevelL4) {
-			s.reason = d.showsArg(bx, hx, len(prefix) > 0)
+			s.reason = d.showsArg(bx, hx, len(prefix) > 0, d.c.listArgument(ctx, p))
 			if blocks && s.reason == "" {
 				// The planned name can be that of the block.
 				s.reason = reasonBlock
@@ -833,7 +833,7 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 		unshown := reasonBlock
 		// A block in place of an argument of its name is not an added one.
 		if len(prefix) == 0 && ctx != nil && bb.Attributes[strings.TrimPrefix(k, "dynamic.")] == nil && planShowsBlock(bg, hg, k) {
-			unshown = d.showsBlock(bi.src, hi.src, first.base, first.head)
+			unshown = d.showsBlock(bi.src, hi.src, first.base, first.head, ctx)
 		}
 		s := spec{addr: hi.addr, attr: attr, kind: kind, res: ctx}
 		s.file, s.line = hi.file, 0

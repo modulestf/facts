@@ -200,10 +200,10 @@ func TestBranchEvidence(t *testing.T) {
 		{"another constant", `"a"`, `"b"`, ""},
 		{"another constant in parentheses", `("a")`, `("b")`, ""},
 		{"a constant behind locals", `"b"`, `local.also`, ""},
-		{"a constant element beside an input", `[var.a, 1]`, `[var.a, 2]`, ""},
-		{"a constant element added beside an input", `[var.a]`, `[var.a, "x"]`, ""},
-		{"a constant element removed beside an input", `["x", var.a]`, `[var.a]`, ""},
-		{"constants in a list in a list", `[[1], var.a]`, `[[2], var.a]`, ""},
+		{"a constant element beside an input", `[var.a, 1]`, `[var.a, 2]`, reasonNotShown},
+		{"a constant element added beside an input", `[var.a]`, `[var.a, "x"]`, reasonNotShown},
+		{"a constant element removed beside an input", `["x", var.a]`, `[var.a]`, reasonNotShown},
+		{"constants in a list in a list", `[[1], var.a]`, `[[2], var.a]`, reasonNotShown},
 		{"a constant in an object in an object", `{ a = { b = 1 }, c = var.a }`, `{ a = { b = 2 }, c = var.a }`, ""},
 		{"a constant key added", `{ x = var.a }`, `{ w = 1, x = var.a }`, ""},
 		{"a constant key removed", `{ w = 1, x = var.a }`, `{ x = var.a }`, ""},
@@ -263,6 +263,51 @@ func TestBranchEvidence(t *testing.T) {
 			t.Errorf("got %s", mustJSON(t, tr))
 		}
 	})
+}
+
+// A set can fold the new element into one the example already passes.
+// A list must keep both. The distinction applies inside blocks too.
+func TestCollectionEvidence(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, kind, before, after, want string }{
+		{"set addition", "set", `[var.a]`, `[var.a, "api.example.com"]`, StateUnverifiable},
+		{"set removal", "set", `["x", var.a]`, `[var.a]`, StateUnverifiable},
+		{"set replacement", "set", `[var.a, var.b, "x"]`, `[var.a, var.b, "y"]`, StateUnverifiable},
+		{"constant set", "set", `["x"]`, `["x", "y"]`, StateCovered},
+		{"list addition", "list", `[var.a]`, `[var.a, "api.example.com"]`, StateCovered},
+		{"list replacement", "list", `[var.a, "x"]`, `[var.a, "y"]`, StateCovered},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			attr := fmt.Sprintf(`{"n":{"type":["%s","string"],"optional":true}}`, c.kind)
+			inner := `{"inner":{"nesting_mode":"list","block":{"attributes":` + attr + `}}}`
+			sch := writeJSON(t, "schema.json", `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/a":{
+				"resource_schemas":{"a_b":{"version":0,"block":{"attributes":`+attr+`,
+				"block_types":{"rule":{"nesting_mode":"list","block":{"attributes":`+attr+`,"block_types":`+inner+`}}}}}}}}}`)
+			for name, form := range map[string]string{
+				"n":            "n = %s",
+				"rule.n":       "rule { n = %s }",
+				"dynamic.rule": "dynamic \"rule\" {\n    for_each = [1]\n    content {\n      inner { n = %s }\n    }\n  }",
+			} {
+				tree := func(expr string) map[string]string {
+					return map[string]string{"main.tf": evidenceVars + "resource \"a_b\" \"c\" {\n  " + fmt.Sprintf(form, expr) + "\n}\n"}
+				}
+				r := runPair(t, tree(c.before), tree(c.after), sch)
+				ev := evalWith(t, r, ladder(t, "", evidenceCoverage))
+				tr := find(t, r, "main.tf", "a_b.c", name)
+				if got := stateByID(ev, tr.ID); got.State != c.want {
+					t.Errorf("%s: got %s (%s), want %s", name, got.State, got.Reason, c.want)
+				}
+				if c.kind == "list" {
+					head := tree(c.after)
+					head["versions.tf"] = "terraform {\n  required_providers {\n    a = { source = \"hashicorp/a\", version = \"1.0.0\" }\n  }\n}\n"
+					r = runPair(t, tree(c.before), head, sch)
+					if got := find(t, r, "main.tf", "a_b.c", name); deref(got.Reason) != reasonNotShown {
+						t.Errorf("%s: trusted a list after the provider requirement changed", name)
+					}
+				}
+			}
+		})
+	}
 }
 
 // TestBlockArgumentEvidence: the name of a planned block shows neither that
@@ -381,11 +426,11 @@ func TestIteratorEvidence(t *testing.T) {
 		{"local at head", "rule", "local", "var.a", "var.a", literal, local, reasonNotShown},
 		{"added read", "rule", "local", "var.a", "var.a", "", local, reasonNotShown},
 		{"implicit local", "local", "", "var.a", "var.a", literal, local, reasonNotShown},
-		{"variable default", "rule", "var", "var.a", "var.a", literal, "      x = [var.value]\n", reasonNotShown},
+		{"variable default", "rule", "var", "var.a", "var.a", "      x = { v = \"a\" }\n", "      x = { v = var.value }\n", reasonNotShown},
 		{"changed element", "rule", "", `["a"]`, `["b"]`, lookup + "      k = 1\n", lookup + "      k = 1.0\n", reasonNotShown},
 		{"same element", "rule", "", "var.a", "var.a", lookup + "      k = 1\n", lookup + "      k = 2\n", ""},
 		{"same shadowed read", "rule", "local", "var.a", "var.a", local + "      k = 1\n", local + "      k = 2\n", ""},
-		{"literal beside iterator", "rule", "", "var.a", "var.a", "      x = [rule.value, 1]\n", "      x = [rule.value, 2]\n", ""},
+		{"literal beside iterator", "rule", "", "var.a", "var.a", "      x = { v = rule.value, k = 1 }\n", "      x = { v = rule.value, k = 2 }\n", ""},
 		{"iterator outside its scope", "rule", "var", "[var.a, 1]", "[var.a, 2]", literal, "      x = [\"b\"]\n", ""},
 		{"module local", "rule", "item", "var.a", "var.a", literal, local, ""},
 	} {

@@ -290,6 +290,16 @@ func (c *classifier) decompose(dir string, changes []change) []spec {
 	return d.out
 }
 
+// listArgument reports a list at the same provider requirement on both
+// sides. Without that evidence a tuple may be converted to a set.
+func (c *classifier) listArgument(ctx *resourceCtx, p []string) bool {
+	if ctx.requirementChanged {
+		return false
+	}
+	_, f := c.schema.Lookup(schema.Query{Source: ctx.source, DataSource: ctx.mode == itemData, Type: ctx.typ, Path: p})
+	return f.Attribute != nil && f.Attribute.AttributeType.IsListType()
+}
+
 // optionalComputed reports whether a changed resource argument may be
 // Optional+Computed, and why. Anything short of a schema that has the
 // attribute and says it is not both fails closed to yes.

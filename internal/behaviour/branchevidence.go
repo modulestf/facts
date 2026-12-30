@@ -28,14 +28,14 @@ var uncoveredReasons = []string{reasonBlock, reasonNotShown, reasonBlockArg, rea
 // showsArg returns why a planned value of an argument does not show that its
 // change is used, or "". nested is set for an argument inside a block, which the
 // plan record does not name: its own block is made, but it may be null, and
-// a removed one leaves no name.
-func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool) string {
+// a removed one leaves no name. ordered rules out conversion to a set.
+func (d *decomposer) showsArg(bx, hx *exprInfo, nested, ordered bool) string {
 	switch {
 	case hx == nil && nested:
 		return reasonBlockArg
 	case hx == nil && !fixed(d.base, bx.expr),
 		hx != nil && bx == nil && !fixed(d.head, hx.expr) && !d.keeps(nil, hx),
-		hx != nil && bx != nil && !d.used(bx, hx):
+		hx != nil && bx != nil && !d.used(bx, hx, ordered):
 		return reasonNotShown
 	case hx == nil:
 		return ""
@@ -48,7 +48,7 @@ func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool) string {
 // showsBlock is showsArg for every change in a block a plan shows was made
 // (planShowsBlock). b is nil for a block the change adds: it is new as a
 // whole, so an argument of it that is null there is no change to a caller.
-func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string {
+func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block, ctx *resourceCtx) string {
 	side := func(b *hclsyntax.Body, name string, src []byte) *exprInfo {
 		if b == nil || b.Attributes[name] == nil {
 			return nil
@@ -73,8 +73,8 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 		}
 	}
 	unmade := false
-	var walk func(bb, hb *hclsyntax.Body, dynamic bool) string
-	walk = func(bb, hb *hclsyntax.Body, dynamic bool) string {
+	var walk func(bb, hb *hclsyntax.Body, dynamic bool, path []string) string
+	walk = func(bb, hb *hclsyntax.Body, dynamic bool, path []string) string {
 		if bb != nil {
 			for _, name := range sortedAttrNames(bb) {
 				if hb.Attributes[name] == nil {
@@ -102,7 +102,10 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 			if bb == nil && dynamic && name == "for_each" && !fixed(d.head, hx.expr) {
 				return reasonNotShown // a null default is no missing argument here: it fails the plan
 			}
-			if why := d.showsArg(bx, hx, bb != nil && (!dynamic || name != "for_each")); why != "" {
+			// Terraform consumes the dynamic block's for_each and labels
+			// directly. Its content can be converted by the provider schema.
+			ordered := dynamic || d.c.listArgument(ctx, append(path, name))
+			if why := d.showsArg(bx, hx, bb != nil && (!dynamic || name != "for_each"), ordered); why != "" {
 				return why
 			}
 		}
@@ -117,7 +120,11 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 				}
 				in = bb.Blocks[i].Body
 			}
-			if why := walk(in, nb.Body, false); why != "" {
+			next := path
+			if !dynamic { // content is not a level in the schema
+				next = append(path, nb.Type)
+			}
+			if why := walk(in, nb.Body, false, next); why != "" {
 				return why
 			}
 		}
@@ -126,7 +133,7 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 	if b == nil && h.Type == "dynamic" && h.Body.Attributes["for_each"] != nil {
 		unmade = d.emptyByDefault(h.Body.Attributes["for_each"].Expr)
 	}
-	return walk(bodyOf(b), h.Body, h.Type == "dynamic")
+	return walk(bodyOf(b), h.Body, h.Type == "dynamic", []string{strings.TrimPrefix(groupKey(h), "dynamic.")})
 }
 
 func readsIterator(x *exprInfo, name string) bool {
@@ -251,11 +258,16 @@ func madeSide(c *hclsyntax.ConditionalExpr) hclsyntax.Expression {
 // side gives, and then plans the same. Two sides of one form are compared
 // part by part; text is compared by its bytes, since a comment sign in a
 // template is text.
-func (d *decomposer) used(b, h *exprInfo) bool {
+func (d *decomposer) used(b, h *exprInfo, ordered bool) bool {
 	bp, okB := parts(b.expr)
 	hp, okH := parts(h.expr)
 	if !okB || !okH || !sameForm(b.expr, h.expr) {
 		return fixed(d.base, b.expr) && fixed(d.head, h.expr) || d.keeps(b, h)
+	}
+	// A set can discard a constant element that equals a caller's input.
+	// Order at the argument says nothing about a sequence nested inside it.
+	if _, tuple := unwrap(b.expr).(*hclsyntax.TupleConsExpr); tuple && !ordered {
+		return fixed(d.base, b.expr) && fixed(d.head, h.expr)
 	}
 	// The bytes of a template's text can be those of an interpolation.
 	same := func(x, y hclsyntax.Expression) bool {
@@ -268,7 +280,7 @@ func (d *decomposer) used(b, h *exprInfo) bool {
 		// By key: a value under another key is another part.
 		bv, hv := byKey(bp), byKey(hp)
 		for k, x := range bv {
-			if y := hv[k]; y == nil && !fixed(d.base, x) || y != nil && !same(x, y) && !d.used(&exprInfo{x, b.src}, &exprInfo{y, h.src}) {
+			if y := hv[k]; y == nil && !fixed(d.base, x) || y != nil && !same(x, y) && !d.used(&exprInfo{x, b.src}, &exprInfo{y, h.src}, false) {
 				return false
 			}
 		}
@@ -289,7 +301,7 @@ func (d *decomposer) used(b, h *exprInfo) bool {
 		return all(bp, isFixed(d.base)) && all(hp, isFixed(d.head))
 	}
 	for i := range bp {
-		if !same(bp[i], hp[i]) && !d.used(&exprInfo{bp[i], b.src}, &exprInfo{hp[i], h.src}) {
+		if !same(bp[i], hp[i]) && !d.used(&exprInfo{bp[i], b.src}, &exprInfo{hp[i], h.src}, false) {
 			return false
 		}
 	}
