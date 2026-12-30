@@ -559,6 +559,10 @@ func (s *siteScan) expr(e hclsyntax.Expression) {
 func (s *siteScan) call(x *hclsyntax.FunctionCallExpr) {
 	if name := strings.TrimPrefix(x.Name, "core::"); readFuncs[name] && len(x.Args) > 0 {
 		s.add(name, x.Args[0], true)
+		return
+	}
+	if strings.HasPrefix(x.Name, "provider::") || x.Name == "templatestring" || x.Name == "core::templatestring" {
+		s.sites = append(s.sites, ReadSite{File: s.file, Line: x.Range().Start.Line, Kind: x.Name, Anchor: AnchorNone, Dir: s.dir})
 	}
 }
 

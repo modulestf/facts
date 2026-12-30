@@ -303,7 +303,6 @@ func affectedModuleRoot(o AffectedOptions, head *Tree) (*AffectedReport, error) 
 		if dirLoaded(p, h, b) {
 			r.Inert = false
 			changedDirs[path.Dir(p)] = true
-			continue
 		}
 		for _, d := range readers {
 			changedDirs[d] = true
@@ -320,7 +319,7 @@ func affectedModuleRoot(o AffectedOptions, head *Tree) (*AffectedReport, error) 
 	var touched, callers, rest []AffectedExample
 	rank := func(ex string, unresolved bool) {
 		switch {
-		case slices.ContainsFunc(all, func(p string) bool { return strings.HasPrefix(p, ex+"/") }):
+		case changedDirs[ex]:
 			touched = append(touched, AffectedExample{Dir: ex, Reason: ReasonTouched})
 		case reaches(ex, g.edges, changedDirs):
 			callers = append(callers, AffectedExample{Dir: ex, Reason: ReasonCaller})

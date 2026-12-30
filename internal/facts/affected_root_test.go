@@ -153,7 +153,7 @@ func TestAffectedModuleRootSelection(t *testing.T) {
 		})
 		r := runModuleRoot(t, with(head, map[string]string{"policies/p.json": "{\"a\": 1}\n"}), head, "modules/a")
 		wantRoot(t, r, false, "", []string{"policies/p.json"},
-			"caller examples/direct", "all examples/hub", "all examples/sub", "all examples/wrapped", "all modules/a/examples/own")
+			"touched examples/direct", "all examples/hub", "all examples/sub", "all examples/wrapped", "all modules/a/examples/own")
 	})
 	t.Run("an own example that calls a sibling module puts it in scope", func(t *testing.T) {
 		head := with(rootRepo, map[string]string{"modules/a/examples/own/main.tf": "module \"a\" {\n  source = \"../../\"\n}\nmodule \"b\" {\n  source = \"../../../b\"\n}\n"})
@@ -311,10 +311,13 @@ func TestAffectedWithoutModuleRootHasNoField(t *testing.T) {
 // documentation file of a listed repository-root example that another
 // directory reads: a helper module of the example, by path.module and by
 // path.root; a helper module outside the example that it calls; and a
-// directory below the example that nothing calls. A plain run and a module root run both find
-// the change not inert and the example touched.
+// directory below the example that nothing calls. Both report forms rank an
+// example as a caller only when the reader is in its graph.
 func TestAffectedModuleRootReadSites(t *testing.T) {
-	for _, name := range []string{"helper-read", "root-read", "helper-outside", "deep-sub"} {
+	for name, reason := range map[string]string{
+		"helper-read": ReasonCaller, "root-read": ReasonCaller,
+		"helper-outside": ReasonCaller, "deep-sub": ReasonAll,
+	} {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join("..", "..", "testdata", "affected", name)
 			for _, root := range []string{"", "modules/a"} {
@@ -324,7 +327,7 @@ func TestAffectedModuleRootReadSites(t *testing.T) {
 					t.Fatal(err)
 				}
 				checkAffectedSchema(t, r)
-				if r.Inert || len(r.Changed) != 1 || len(r.Examples) == 0 || r.Examples[0].Reason != ReasonTouched {
+				if r.Inert || len(r.Changed) != 1 || len(r.Examples) != 1 || r.Examples[0].Reason != reason || root != "" && r.Examples[0].OutOfReach {
 					t.Errorf("module root %q: inert %v, changed %q, examples %q", root, r.Inert, r.Changed, rootPairs(r))
 				}
 			}

@@ -314,14 +314,21 @@ the tree the change started from with --base, or the change itself with
 tree is rebuilt from.
 
 Every example is listed: a first-level directory under examples/ that holds
-a .tf file. First those the change touches (touched), then those that call a
+a .tf file. First those whose directory the change reaches (touched), then those that call a
 module it touches through local module sources, transitively, the root
 module included (caller), then every other example (all), each group in
 path order. Registry and git sources are not callers of the local tree;
 a local source written with backslashes is read as one with slashes. A
 changed .tf, .tf.json, .tofu, .tofu.json, .tfvars, .tftest.hcl or lock file
-is a change of its directory; any other changed file is a change of every
+is a change of its directory. A changed file is also a change of every
 module whose read sites reach it.
+
+For a documentation or metadata change given with a full base tree,
+out_of_reach marks an example with reason all whose local configuration
+and read sites account for its entire graph. It is absent when a link,
+unavailable module, provider code or another unmodelled read could matter.
+Reason all by itself does not establish that the example is out of reach.
+A --module-root report never marks out_of_reach.
 
 inert is true only when every changed path is a documentation or metadata
 path, such as a Markdown file or one under .github/, that no HCL read site

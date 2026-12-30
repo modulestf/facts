@@ -63,6 +63,9 @@ func reportVersions() map[string]int {
 // (testdata/features.txt holds every shipped name). The test that pins the
 // behaviour is named beside each entry.
 var behaviourFeatures = []string{
+	// Affected ranks by loaded inputs and read sites, and sets out_of_reach
+	// only when it can exclude a dependency (internal/facts TestAffectedOutOfReach).
+	"affected.example-reachability",
 	// With --schema, a provider attribute a change adds or removes gets
 	// the null side base_absent or head_absent marks
 	// (internal/behaviour TestAbsentIsNull).

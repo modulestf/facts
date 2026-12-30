@@ -21,12 +21,21 @@
         "properties": {
           "dir": {"type": "string", "pattern": "^(?:(?:[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.\\.[A-Za-z0-9._-]+)/)*examples/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.\\.[A-Za-z0-9._-]+)$", "description": "examples/<name>; with module_root, also <module_root>/examples/<name>."},
           "reason": {"enum": ["touched", "caller", "all"]},
+          "out_of_reach": {"const": true, "description": "A full base tree and head tree prove that the example's closed configuration graph cannot read the changed documentation or metadata."},
           "unresolved": {"const": true, "description": "Present only with module_root: a repository-root example listed with reason all because the engine could not tell whether it calls the module root."}
-        }
+        },
+        "if": {"required": ["out_of_reach"]},
+        "then": {"properties": {"reason": {"const": "all"}}, "not": {"required": ["unresolved"]}}
       }
     },
     "changed": {"type": "array", "items": {"type": "string", "minLength": 1}}
   },
+  "allOf": [
+    {
+      "if": {"anyOf": [{"required": ["module_root"]}, {"properties": {"fallback": {"type": "string"}}}]},
+      "then": {"properties": {"examples": {"items": {"not": {"required": ["out_of_reach"]}}}}}
+    }
+  ],
   "if": {
     "type": "object",
     "required": ["fallback"],
