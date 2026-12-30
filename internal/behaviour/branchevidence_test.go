@@ -279,14 +279,14 @@ func TestCollectionEvidence(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			attr := fmt.Sprintf(`{"n":{"type":["%s","string"],"optional":true}}`, c.kind)
-			inner := `{"inner":{"nesting_mode":"list","block":{"attributes":` + attr + `}}}`
+			inner := `{"inner":{"nesting_mode":"list","block":{"attributes":` + strings.Replace(attr, `"n"`, `"hosts"`, 1) + `}}}`
 			sch := writeJSON(t, "schema.json", `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/a":{
 				"resource_schemas":{"a_b":{"version":0,"block":{"attributes":`+attr+`,
 				"block_types":{"rule":{"nesting_mode":"list","block":{"attributes":`+attr+`,"block_types":`+inner+`}}}}}}}}}`)
 			for name, form := range map[string]string{
 				"n":            "n = %s",
 				"rule.n":       "rule { n = %s }",
-				"dynamic.rule": "dynamic \"rule\" {\n    for_each = [1]\n    content {\n      inner { n = %s }\n    }\n  }",
+				"dynamic.rule": "dynamic \"rule\" {\n    for_each = [1]\n    content {\n      inner { hosts = %s }\n    }\n  }",
 			} {
 				tree := func(expr string) map[string]string {
 					return map[string]string{"main.tf": evidenceVars + "resource \"a_b\" \"c\" {\n  " + fmt.Sprintf(form, expr) + "\n}\n"}
