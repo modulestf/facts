@@ -149,6 +149,10 @@ type ClaimState struct {
 	Reason    string `json:"reason"`
 	TriggerID string `json:"trigger_id"`
 	Revision  string `json:"revision"`
+	// Outside are the cases out of the claim's scope, "<level>|<case>",
+	// where the claim does not hold or is not shown. Only for a claim with a
+	// scope. An optional field.
+	Outside []string `json:"outside,omitempty"`
 }
 
 // maxOutstanding caps the outstanding ids of one trigger. Past it the
@@ -308,12 +312,11 @@ func Evaluate(b *Report, l *Ladder, claims []Claim, discarded []Discarded) *Eval
 	claimsOf := map[string][]Claim{}
 	verified := map[string]bool{}
 	for _, c := range claims {
-		state, why := evalClaim(c, l)
-		cs := ClaimState{ClaimID: c.ClaimID, State: state, Reason: why, TriggerID: c.Node, Revision: c.Revision}
+		cs := evalClaim(c, l)
 		r.Claims = append(r.Claims, cs)
 		byTrigger[c.Node] = append(byTrigger[c.Node], cs)
 		claimsOf[c.Node] = append(claimsOf[c.Node], c)
-		verified[c.ClaimID] = state == StateVerified
+		verified[c.ClaimID] = cs.State == StateVerified
 	}
 	inert := map[string]bool{}
 	for _, e := range b.Entries {
@@ -623,17 +626,28 @@ const (
 	vUnknown // about the claim, but its value cannot decide it
 )
 
-// evalClaim decides one claim from the valid runs at its levels.
-func evalClaim(c Claim, l *Ladder) (string, string) {
+// maxReasonCases caps the cases a claim's reason names; Outside holds all.
+const maxReasonCases = 4
+
+// evalClaim decides one claim from the valid runs at its levels. A claim with
+// a scope is judged on the cases in it alone; the cases out of it where it
+// does not hold, or a failed plan or a hidden value does not show it, go to
+// Outside, so a scope never hides them.
+func evalClaim(c Claim, l *Ladder) ClaimState {
+	cs := ClaimState{ClaimID: c.ClaimID, State: StateUnverifiable, TriggerID: c.Node, Revision: c.Revision}
 	levels := predicateLevels[c.PredicateType]
 	if slices.Contains(neverFromL2, c.PredicateType) {
 		levels = slices.DeleteFunc(slices.Clone(levels), func(lv string) bool { return lv == LevelL2 })
 	}
 	runs := validRuns(l, c.Node, levels)
 	if len(runs) == 0 {
-		return StateUnverifiable, fmt.Sprintf("no %s run of %s with a valid control", strings.Join(levels, " or "), c.Node)
+		cs.Reason = fmt.Sprintf("no %s run of %s with a valid control", strings.Join(levels, " or "), c.Node)
+		return cs
 	}
-	support, unknown := 0, 0
+	unscoped := c
+	unscoped.Scope = nil
+	support, unknown, inScope, noPlan := 0, 0, 0, 0
+	refuted := ""
 	for _, r := range runs {
 		if r.Observations == nil {
 			continue
@@ -643,9 +657,19 @@ func evalClaim(c Claim, l *Ladder) (string, string) {
 			obs = r.Observations.Base
 		}
 		for _, o := range obs {
+			if !c.inScope(o.Inputs) {
+				if v := judge(unscoped, o); failed(o) || v == vContradict || v == vUnknown {
+					cs.Outside = append(cs.Outside, r.Level+"|"+o.Case)
+				}
+				continue
+			}
+			inScope++
+			if failed(o) {
+				noPlan++
+			}
 			switch judge(c, o) {
 			case vContradict:
-				return StateRefuted, fmt.Sprintf("%s %s case %q contradicts it", r.Level, c.Revision, o.Case)
+				refuted = cmp.Or(refuted, fmt.Sprintf("%s %s case %q contradicts it", r.Level, c.Revision, o.Case))
 			case vSupport:
 				support++
 			case vUnknown:
@@ -653,13 +677,36 @@ func evalClaim(c Claim, l *Ladder) (string, string) {
 			}
 		}
 	}
+	slices.Sort(cs.Outside)
 	switch {
+	case refuted != "":
+		cs.State, cs.Reason = StateRefuted, refuted
 	case unknown > 0:
-		return StateUnverifiable, fmt.Sprintf("%d observations are unknown, sensitive or redacted", unknown)
+		cs.Reason = fmt.Sprintf("%d observations are unknown, sensitive or redacted", unknown)
+	case inScope == 0 && len(c.Scope) > 0:
+		cs.Reason = fmt.Sprintf("no %s case is in its scope (%s)", c.Revision, c.scopeText())
+	case noPlan == inScope && len(c.Scope) > 0:
+		cs.Reason = fmt.Sprintf("every case in its scope (%s) failed to plan", c.scopeText())
 	case support == 0:
-		return StateUnverifiable, "no observation is about the claim"
+		cs.Reason = "no observation is about the claim"
+	default:
+		cs.State, cs.Reason = StateVerified, fmt.Sprintf("%d observations support it", support)
+		if len(c.Scope) == 0 {
+			break
+		}
+		cs.Reason += fmt.Sprintf(", only in the cases it names (%s)", c.scopeText())
+		if noPlan > 0 {
+			cs.Reason += fmt.Sprintf("; %d of the cases it names failed to plan", noPlan)
+		}
+		if len(cs.Outside) > 0 {
+			shown := cs.Outside[:min(len(cs.Outside), maxReasonCases)]
+			cs.Reason += "; outside them it does not hold or is not shown in " + strings.Join(shown, ", ")
+			if more := len(cs.Outside) - len(shown); more > 0 {
+				cs.Reason += fmt.Sprintf(" and %d more", more)
+			}
+		}
 	}
-	return StateVerified, fmt.Sprintf("%d observations support it", support)
+	return cs
 }
 
 // judge is the verdict of one observation on a claim.

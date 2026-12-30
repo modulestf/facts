@@ -49,6 +49,9 @@ var optionalKeys = map[string][]string{
 	PredExprUnknown:     {"cases_where"},
 	PredExprLengthKnown: {"length", "cases_where"},
 	PredInputFiltered:   {"filtered", "cases_where"},
+	PredPlanUnknown:     {"cases_where"},
+	PredPlanUnchanged:   {"cases_where"},
+	PredPlanAction:      {"cases_where"},
 }
 
 // neverFromL2 are the predicates about unknown values. A mock provider
@@ -84,8 +87,8 @@ type Claim struct {
 	Action        string
 	Input         string
 	Value         string // empty-string or null
-	// Scope limits an unknown-ness claim to the required cases whose inputs
-	// are all in the named states.
+	// Scope limits a claim to the cases whose inputs are all in the named
+	// states.
 	Scope map[string]string
 	// Kept inverts input-filtered: the marker elements of the input reach
 	// the output (params.filtered false).
@@ -314,6 +317,15 @@ func (c Claim) inScope(inputs map[string]json.RawMessage) bool {
 		}
 	}
 	return true
+}
+
+// scopeText lists the scope for a reason, sorted by input.
+func (c Claim) scopeText() string {
+	parts := make([]string, 0, len(c.Scope))
+	for _, name := range slices.Sorted(maps.Keys(c.Scope)) {
+		parts = append(parts, name+" "+c.Scope[name])
+	}
+	return strings.Join(parts, ", ")
 }
 
 // scopeState is the scope state of a case input.

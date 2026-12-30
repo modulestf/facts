@@ -88,6 +88,11 @@ var behaviourFeatures = []string{
 	// for_each at the head with the inputs and references it reads
 	// (internal/behaviour TestResourceGate).
 	"behaviour.resource-gate",
+	// claims-eval takes cases_where on the plan-* predicates, says in the
+	// reason of a verified claim which cases it names, and lists in outside
+	// the other cases where the claim does not hold or is not shown
+	// (internal/behaviour TestPlanClaimScope).
+	"claims-eval.plan-scope",
 	// The lint report carries in_repo_downgrade, the module areas whose
 	// listed candidates the in-repo profile downgrades to MEDIUM
 	// (internal/facts TestModuleCallersMonorepo, TestInRepoDowngradeConditions,

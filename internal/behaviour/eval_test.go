@@ -742,11 +742,19 @@ func TestClaimsScopeValidation(t *testing.T) {
 			}
 		})
 	}
-	// Only the two unknown-ness predicates take a scope.
-	_, discarded, _ := ReadClaims(writeJSON(t, "c.json", claimsDoc(claim("C-1", PredPlanUnknown,
-		`{"node":"T-002","revision":"head","cases_where":{"vpc_security_group_ids":"known"}}`))), b)
-	if len(discarded) != 1 {
-		t.Errorf("plan-attribute-unknown with a scope: %v", discarded)
+	// Every predicate takes a scope but expression-output-equals-for-inputs,
+	// which names its inputs.
+	scope := `"cases_where":{"vpc_security_group_ids":"known"}`
+	for pred, params := range map[string]string{
+		PredPlanUnknown: "", PredPlanUnchanged: "", PredPlanAction: `,"action":"update"`, PredExprEquals: `,"inputs":{},"expected":1`,
+	} {
+		valid, discarded, err := ReadClaims(writeJSON(t, "c.json", claimsDoc(claim("C-1", pred, `{"node":"T-002","revision":"head",`+scope+params+`}`))), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := pred != PredExprEquals; want != (len(valid) == 1) || !want && !strings.Contains(discarded[0].Reason, "cases_where") {
+			t.Errorf("%s with a scope: valid %d discarded %v", pred, len(valid), discarded)
+		}
 	}
 }
 
