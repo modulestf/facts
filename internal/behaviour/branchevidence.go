@@ -23,7 +23,7 @@ const (
 )
 
 // uncoveredReasons are the reasons no plan covers a trigger.
-var uncoveredReasons = []string{reasonBlock, reasonSiblings, reasonNotShown, reasonBlockArg, reasonWhole}
+var uncoveredReasons = []string{reasonBlock, reasonSiblings, reasonNotShown, reasonBlockArg, reasonWhole, reasonCondition}
 
 // showsArg returns why a planned value of an argument does not show that its
 // change is used, or "". nested is set for an argument inside a block, which the

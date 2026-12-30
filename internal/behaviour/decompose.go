@@ -423,6 +423,7 @@ func (d *decomposer) compare() {
 	for _, h := range added {
 		d.alone(h, KindAdded)
 	}
+	d.checkConditions()
 }
 
 // renames pairs a removed and an added resource, data source or module of
