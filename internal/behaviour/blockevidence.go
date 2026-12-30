@@ -5,6 +5,9 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	tfjson "github.com/hashicorp/terraform-json"
+
+	"github.com/modulestf/facts/internal/schema"
 )
 
 // reasonBlock is why no plan covers a changed block. The plan record names
@@ -12,6 +15,41 @@ import (
 // made the element nor the blocks inside it. The trigger keeps L4, since a
 // host can hold other evidence of its plans; covered refuses it.
 const reasonBlock = "a plan names the block types a resource has, which does not show that this block was made"
+
+const reasonSiblings = "a set can merge equal blocks for the example and keep them separate for another caller"
+
+// mayMerge reports a group of static blocks whose distinct elements can
+// depend on the caller. A dynamic sibling can make any number of elements.
+// Without a stable schema only a lone block or all literals rule this out.
+func (c *classifier) mayMerge(ctx *resourceCtx, path []string, bg, hg map[string][]*hclsyntax.Block) bool {
+	k := path[len(path)-1]
+	dynamic := len(bg["dynamic."+k])+len(hg["dynamic."+k])+len(bg["_"])+len(hg["_"]) > 0
+	if !dynamic && len(bg[k]) <= 1 && len(hg[k]) <= 1 {
+		return false
+	}
+	if !ctx.requirementChanged {
+		_, f := c.schema.Lookup(schema.Query{Source: ctx.source, DataSource: ctx.mode == itemData, Type: ctx.typ, Path: path})
+		if f.BlockType != nil {
+			switch f.BlockType.NestingMode {
+			case tfjson.SchemaNestingModeList, tfjson.SchemaNestingModeMap:
+				return false
+			}
+		}
+	}
+	return dynamic || slices.ContainsFunc(bg[k], variableBlock) || slices.ContainsFunc(hg[k], variableBlock)
+}
+
+func variableBlock(b *hclsyntax.Block) bool {
+	if b.Type == "dynamic" {
+		return true
+	}
+	for _, a := range b.Body.Attributes {
+		if !isLiteral(&exprInfo{expr: a.Expr}) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(b.Body.Blocks, variableBlock)
+}
 
 // planShowsBlock reports whether a planned element of its type can only come
 // from the block group k, one block at the head and the same one, or none, at
