@@ -75,9 +75,8 @@ func mergeTwo(a, b Trigger) (Trigger, bool) {
 	}
 	m := a
 	m.sids = slices.Concat(a.sids, b.sids)
-	if len(cases) > 0 {
-		m.Cases = cases
-	}
+	var why string
+	m.Cases, why = boundedCases(cases)
 	m.Levels = []string{}
 	for _, lv := range levelOrder {
 		if slices.Contains(a.Levels, lv) || slices.Contains(b.Levels, lv) {
@@ -93,7 +92,7 @@ func mergeTwo(a, b Trigger) (Trigger, bool) {
 	m.Address = cmp.Or(a.Address, b.Address)
 	m.Attribute = cmp.Or(a.Attribute, b.Attribute)
 	var reasons []string
-	for r := range strings.SplitSeq(deref(a.Reason)+"; "+deref(b.Reason), "; ") {
+	for r := range strings.SplitSeq(deref(a.Reason)+"; "+deref(b.Reason)+"; "+why, "; ") {
 		if r != "" && !slices.Contains(reasons, r) {
 			reasons = append(reasons, r)
 		}

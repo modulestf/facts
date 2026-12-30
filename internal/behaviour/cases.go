@@ -83,35 +83,10 @@ func (c *classifier) cases(t Trigger, dir string, xs ...*exprInfo) ([]Case, stri
 	if why != "" {
 		return []Case{}, why
 	}
-	var inputs []caseInput
+	// Keep a contextual refusal and its limit token even if a variable
+	// type is unsupported too. In the sweep, variables still come first.
+	var refs []caseInput
 	seen := map[string]bool{}
-	addVar := func(name, typ string, omittable bool) {
-		if seen[name] {
-			return
-		}
-		seen[name] = true
-		ty := parseType(typ)
-		inputs = append(inputs, caseInput{name: name, states: varStates(ty, omittable, lits), extra: orderStates(ty)})
-	}
-	if t.Address != nil && (t.Category == CatDefault || t.Category == CatTypeValidation) {
-		if name, ok := strings.CutPrefix(*t.Address, "var."); ok {
-			typ := "any"
-			if v := c.views[dir]; v[1] != nil && v[1].vars[name] != "" {
-				typ = v[1].vars[name]
-			} else if v[0] != nil && v[0].vars[name] != "" {
-				typ = v[0].vars[name]
-			}
-			addVar(name, typ, t.Category == CatDefault)
-		}
-	}
-	for _, in := range t.ReferencedInputs {
-		addVar(in.Name, in.Type, false)
-		if v := c.views[dir]; v[1] != nil && v[0] != nil && v[0].vars[in.Name] == "" {
-			if def, ok := v[1].defaults[in.Name]; ok {
-				addDefault(inputs, in.Name, def)
-			}
-		}
-	}
 	hasCount := slices.ContainsFunc(t.ContextualRefDetails, func(d RefDetail) bool { return d.Text == "count.index" })
 	if hasCount && slices.ContainsFunc(t.ContextualRefDetails, func(d RefDetail) bool { return d.Text == "each.key" }) {
 		// No block has both; the fixture builder refuses the pair.
@@ -127,15 +102,170 @@ func (c *classifier) cases(t Trigger, dir string, xs ...*exprInfo) ([]Case, stri
 			return []Case{}, why
 		}
 		if st != nil {
-			inputs = append(inputs, caseInput{name: d.Text, states: st, extra: refOrderStates(d)})
+			refs = append(refs, caseInput{name: d.Text, states: st, extra: refOrderStates(d)})
 		}
 	}
+	var inputs []caseInput
+	v := c.views[dir]
+	addVar := func(in *Input, omittable bool) string {
+		// A file outside the walk can declare the variable or override
+		// its type, even when the file itself did not change.
+		if v[0] == nil || v[1] == nil || v[0].unwalked || v[1].unwalked {
+			return "the directory of var." + in.Name + " holds a file that is not read"
+		}
+		// A removed scalar still has its base type. Object samples
+		// need the head declaration to recover the constraint.
+		if v[1].vars[in.Name] == "" && strings.Contains(in.Type, "object") {
+			return "var." + in.Name + " has no declaration at the head"
+		}
+		// The fixture receives the same constraint as the case generator,
+		// even when a validation reads the variable already added below.
+		if why := restoreObjectType(v[1], in); why != "" {
+			return "the type of var." + in.Name + " " + why
+		}
+		if seen[in.Name] {
+			return ""
+		}
+		seen[in.Name] = true
+		ty := parseType(in.Type)
+		if ty == cty.NilType {
+			return "the type of var." + in.Name + " is outside the input sweep"
+		}
+		states := varStates(ty, omittable, lits)
+		if holdsObject(ty) {
+			if in.Declaration == nil || in.Declaration.Nullable == NullableOther {
+				return "the nullability of var." + in.Name + " is unknown"
+			}
+			nullable := in.Declaration.Nullable != NullableFalse
+			if def, ok := v[1].defaults[in.Name]; ok && (!def.Null || !nullable) {
+				return "the default of var." + in.Name + " is outside its type"
+			}
+			if !nullable {
+				states = slices.DeleteFunc(states, func(s caseState) bool { return s.in.Null })
+			}
+		}
+		inputs = append(inputs, caseInput{name: in.Name, states: states, extra: orderStates(ty)})
+		return ""
+	}
+	if t.Address != nil && (t.Category == CatDefault || t.Category == CatTypeValidation) {
+		if name, ok := strings.CutPrefix(*t.Address, "var."); ok {
+			in := c.inputs(v, []string{name})[0]
+			if why := addVar(&in, t.Category == CatDefault); why != "" {
+				return []Case{}, why
+			}
+		}
+	}
+	for i := range t.ReferencedInputs {
+		in := &t.ReferencedInputs[i]
+		if why := addVar(in, false); why != "" {
+			return []Case{}, why
+		}
+		if v[0].vars[in.Name] == "" {
+			if def, ok := v[1].defaults[in.Name]; ok {
+				addDefault(inputs, in.Name, def)
+			}
+		}
+	}
+	inputs = append(inputs, refs...)
 	// Instances and dynamic blocks follow the order and the duplicates of
 	// a collection, so those triggers need the order states and the full
 	// combination of the others.
 	strict := slices.Contains(t.Levels, LevelL2) || t.Category == CatDynamic
-	return sweepCases(inputs, strict)
+	cases, why := sweepCases(inputs, strict)
+	if why != "" {
+		return cases, why
+	}
+	return boundedCases(cases)
 }
+
+// Keep room for the rest of the trigger and the fixture builder's copies
+// of each input. Count the encoded values, including repeated inputs.
+const maxCaseBytes = 64 << 10
+
+func boundedCases(cases []Case) ([]Case, string) {
+	size := 2 // brackets
+	for i, c := range cases {
+		b, err := json.Marshal(c)
+		if err != nil {
+			return nil, "an input case cannot be encoded"
+		}
+		if i > 0 {
+			size++ // comma
+		}
+		size += len(b)
+		if size > maxCaseBytes {
+			return nil, fmt.Sprintf("the input cases exceed %d bytes", maxCaseBytes)
+		}
+	}
+	return cases, ""
+}
+
+func holdsObject(ty cty.Type) bool {
+	for ty.IsCollectionType() {
+		ty = ty.ElementType()
+	}
+	return ty.IsObjectType() || ty.IsTupleType() && slices.ContainsFunc(ty.TupleElementTypes(), holdsObject)
+}
+
+// restoreObjectType recovers the newlines between attributes that the
+// single-line variable summary lost. Drop comments, which the fixture
+// grammar excludes, keeping the line breaks of line comments.
+func restoreObjectType(side *view, in *Input) string {
+	const unsupported = "is outside the fixture grammar"
+	if !strings.Contains(in.Type, "object") {
+		return ""
+	}
+	if side == nil {
+		return unsupported
+	}
+	it := side.items["variable."+in.Name]
+	if it == nil || it.block == nil {
+		return unsupported
+	}
+	a := it.block.Body.Attributes["type"]
+	if a == nil {
+		return unsupported
+	}
+	src := a.Expr.Range().SliceBytes(it.src)
+	if len(src) > maxExprBytes {
+		return fmt.Sprintf("exceeds %d bytes", maxExprBytes)
+	}
+	tokens, diags := hclsyntax.LexExpression(src, "", hcl.InitialPos)
+	if diags.HasErrors() {
+		return unsupported
+	}
+	var b strings.Builder
+	n, depth := 0, 0
+	for _, tok := range tokens {
+		switch tok.Type {
+		case hclsyntax.TokenComment:
+			if strings.HasSuffix(string(tok.Bytes), "\n") {
+				b.WriteByte('\n')
+			}
+		case hclsyntax.TokenNewline, hclsyntax.TokenEOF:
+			b.Write(tok.Bytes)
+		default:
+			// Stay within the fixture's token and nesting budgets, counting
+			// optional wrappers too.
+			n++
+			switch tok.Type {
+			case hclsyntax.TokenOParen:
+				depth++
+			case hclsyntax.TokenCParen:
+				depth--
+			}
+			if n > 400 || depth > 20 || !fixtureTypeToken.Match(tok.Bytes) {
+				return unsupported
+			}
+			b.Write(tok.Bytes)
+		}
+	}
+	in.Type = b.String()
+	return ""
+}
+
+// The fixture builder accepts only these tokens in a type constraint.
+var fixtureTypeToken = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$|^[()\[\]{},=]$`)
 
 // addDefault gives the input name, a variable the change adds, the state of
 // its bare literal default, unless a state of the same value is there.
@@ -187,7 +317,9 @@ func orderStates(ty cty.Type) []caseState {
 	el := ty.ElementType()
 	a, b := sample(el), second(el)
 	st := []caseState{{"duplicate", CaseInput{Value: raw([]any{a, a})}}}
-	if !jsonEqual(raw(a), raw(b)) {
+	// A set needs one concrete element type. When any occurs inside
+	// it, the two samples need not unify after Terraform conversion.
+	if (!ty.IsSetType() || !el.HasDynamicTypes()) && !jsonEqual(raw(a), raw(b)) {
 		st = append([]caseState{{"two", CaseInput{Value: raw([]any{a, b})}}}, st...)
 	}
 	return st
@@ -522,6 +654,10 @@ func raw(v any) json.RawMessage {
 // varStates are the states of a variable of type ty.
 func varStates(ty cty.Type, omittable bool, lits literalSet) []caseState {
 	st := append([]caseState{{"typical", CaseInput{Value: raw(sample(ty))}}}, shapeStates(ty, lits)...)
+	if !ty.Equals(ty.WithoutOptionalAttributesDeep()) {
+		st = slices.DeleteFunc(st, func(s caseState) bool { return s.label == "empty-element" })
+		st = append(st, caseState{"required-only", CaseInput{Value: raw(sampleValue(ty, true))}})
+	}
 	st = append(st, caseState{"unknown", CaseInput{Unknown: true}}, caseState{"null", CaseInput{Null: true}})
 	if omittable {
 		st = append(st, caseState{"omitted", CaseInput{Omitted: true}})
@@ -595,6 +731,9 @@ func refStates(d RefDetail, lits literalSet) ([]caseState, string) {
 	el := cty.String
 	if d.Type != nil {
 		el = parseType(*d.Type)
+		if el == cty.NilType {
+			return nil, "the type of " + d.Text + " is outside the input sweep"
+		}
 	}
 	if strings.Contains(d.Text, "[*]") {
 		st := []caseState{
@@ -614,22 +753,27 @@ func refStates(d RefDetail, lits literalSet) ([]caseState, string) {
 	return append(st, shapeStates(el, lits)...), ""
 }
 
-// parseType parses a type constraint; anything it cannot parse, such as a
-// type with optional() attributes, is any.
+// parseType keeps explicit any distinct from an unsupported constraint.
+// Like the fixture, TypeConstraint admits optional(T) but no default.
 func parseType(s string) cty.Type {
 	e, diags := hclsyntax.ParseExpression([]byte(s), "", hcl.InitialPos)
 	if diags.HasErrors() {
-		return cty.DynamicPseudoType
+		return cty.NilType
 	}
 	ty, diags := typeexpr.TypeConstraint(e)
 	if diags.HasErrors() {
-		return cty.DynamicPseudoType
+		return cty.NilType
 	}
 	return ty
 }
 
 // sample is a typical known value of a type.
 func sample(ty cty.Type) any {
+	return sampleValue(ty, false)
+}
+
+// sampleValue omits optional attributes at every depth when requiredOnly.
+func sampleValue(ty cty.Type, requiredOnly bool) any {
 	switch {
 	case ty == cty.String, ty == cty.DynamicPseudoType:
 		return "a"
@@ -638,19 +782,21 @@ func sample(ty cty.Type) any {
 	case ty == cty.Bool:
 		return true
 	case ty.IsListType(), ty.IsSetType():
-		return []any{sample(ty.ElementType())}
+		return []any{sampleValue(ty.ElementType(), requiredOnly)}
 	case ty.IsMapType():
-		return map[string]any{"k": sample(ty.ElementType())}
+		return map[string]any{"k": sampleValue(ty.ElementType(), requiredOnly)}
 	case ty.IsObjectType():
 		m := map[string]any{}
 		for _, name := range slices.Sorted(maps.Keys(ty.AttributeTypes())) {
-			m[name] = sample(ty.AttributeType(name))
+			if !requiredOnly || !ty.AttributeOptional(name) {
+				m[name] = sampleValue(ty.AttributeType(name), requiredOnly)
+			}
 		}
 		return m
 	case ty.IsTupleType():
-		var out []any
+		out := []any{}
 		for _, et := range ty.TupleElementTypes() {
-			out = append(out, sample(et))
+			out = append(out, sampleValue(et, requiredOnly))
 		}
 		return out
 	}
@@ -664,9 +810,11 @@ func zero(ty cty.Type) any {
 		return 0
 	case ty == cty.Bool:
 		return false
-	case ty.IsListType(), ty.IsSetType(), ty.IsTupleType():
+	case ty.IsObjectType(), ty.IsTupleType():
+		return sampleValue(ty, true)
+	case ty.IsListType(), ty.IsSetType():
 		return []any{}
-	case ty.IsMapType(), ty.IsObjectType():
+	case ty.IsMapType():
 		return map[string]any{}
 	}
 	return ""
