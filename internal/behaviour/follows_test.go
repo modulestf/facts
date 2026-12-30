@@ -135,7 +135,8 @@ const asgCoverage = `{"class":"complete","examples":[{"dir":"examples/complete",
 // TestFollowsAutoscalingReplay: an added optional variable read only in an
 // added dynamic block, and its generated wrapper line. The variable follows
 // the dynamic block's trigger and the line follows the variable, so both
-// are covered when the block is: the review ends conclusive.
+// are covered when the block is. The block is not: a comparison decides its
+// for_each, so no plan covers it.
 func TestFollowsAutoscalingReplay(t *testing.T) {
 	r := runPair(t, asgBase(), asgHead(asgLine), "")
 	dyn := find(t, r, "main.tf", "aws_autoscaling_group.this", "dynamic.alarm_specification")
@@ -161,10 +162,26 @@ func TestFollowsAutoscalingReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if deref(dyn.Reason) != reasonNotShown {
+		t.Errorf("reason %q", deref(dyn.Reason))
+	}
 	tr, _ := states(evalWith(t, b, ladder(t, "", asgCoverage)))
 	for _, id := range []string{dyn.ID, v.ID, line.ID} {
+		if tr[id] != StateUnverifiable {
+			t.Errorf("%s: %s, want unverifiable", id, tr[id])
+		}
+	}
+	shown := *b
+	shown.Triggers = slices.Clone(b.Triggers)
+	for i := range shown.Triggers {
+		if shown.Triggers[i].ID == dyn.ID {
+			shown.Triggers[i].Reason = nil
+		}
+	}
+	tr, _ = states(evalWith(t, &shown, ladder(t, "", asgCoverage)))
+	for _, id := range []string{dyn.ID, v.ID, line.ID} {
 		if tr[id] != StateCovered {
-			t.Errorf("%s: %s, want covered", id, tr[id])
+			t.Errorf("a covered block: %s: %s, want covered", id, tr[id])
 		}
 	}
 	// With no plan the block, and so both followers, stay unverifiable.

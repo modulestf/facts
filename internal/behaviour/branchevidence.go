@@ -8,27 +8,23 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/modulestf/facts/internal/tffunc"
 	"github.com/zclconf/go-cty/cty"
 )
 
 // Reasons a plan that shows an argument or a block does not cover the change
 // to it. The trigger keeps L4, as with reasonBlock; covered refuses it.
 const (
-	reasonBranch   = "a part of the changed expression is not one Terraform always evaluates, and a plan does not show whether it ran"
+	reasonNotShown = "a part of the changed expression can be missing from the value it gives, and a plan does not show whether it is used"
 	reasonBlockArg = "a plan names the block, which does not show that this argument of it had a value"
 	// reasonWhole is followed by the part that decides it.
-	reasonWhole = "a planned address does not show that every part of an added block ran: "
+	reasonWhole = "a planned address does not show that every part of an added block is used: "
 )
 
 // uncoveredReasons are the reasons no plan covers a trigger.
-var uncoveredReasons = []string{reasonBlock, reasonBranch, reasonBlockArg, reasonWhole}
+var uncoveredReasons = []string{reasonBlock, reasonNotShown, reasonBlockArg, reasonWhole}
 
-// eagerFuncs are the functions a plan shows every argument of.
-var eagerFuncs = tffunc.Eager()
-
-// showsArg returns why a planned value of an argument does not show its
-// change ran, or "". nested is set for an argument inside a block, which the
+// showsArg returns why a planned value of an argument does not show that its
+// change is used, or "". nested is set for an argument inside a block, which the
 // plan record does not name: its own block is made, but it may be null, and
 // a removed one leaves no name.
 func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool) string {
@@ -37,8 +33,8 @@ func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool) string {
 		return reasonBlockArg
 	case hx == nil:
 		return ""
-	case bx == nil && !eager(d.head, hx.expr) || bx != nil && !d.ran(bx, hx):
-		return reasonBranch
+	case bx == nil && !shown(d.head, hx.expr) || bx != nil && !d.used(bx, hx):
+		return reasonNotShown
 	case nested && !neverNull(hx.expr):
 		return reasonBlockArg
 	}
@@ -69,7 +65,7 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 			if bx != nil && bx.key() == hx.key() {
 				continue
 			}
-			if dynamic && name == "for_each" && (bx == nil || eager(d.base, bx.expr)) && madeShown(d.head, hx.expr) {
+			if dynamic && name == "for_each" && (bx == nil || shown(d.base, bx.expr)) && madeShown(d.head, hx.expr) {
 				continue
 			}
 			if why := d.showsArg(bx, hx, bb != nil && (!dynamic || name != "for_each")); why != "" {
@@ -98,7 +94,7 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 
 // showsWhole returns why the planned address of a resource, data source or
 // module call the change adds does not show that all of it ran, or "": it
-// holds a dynamic block, a block that runs at apply, or an argument not always evaluated other than the count
+// holds a dynamic block, a block that runs at apply, or an argument that can hide a part of its value, other than the count
 // or for_each the planned instance decides.
 func (d *decomposer) showsWhole(h *hclsyntax.Block) string {
 	what := ""
@@ -109,8 +105,8 @@ func (d *decomposer) showsWhole(h *hclsyntax.Block) string {
 			if what != "" || top && (name == "count" || name == "for_each") && madeShown(d.head, e) {
 				continue
 			}
-			if !eager(d.head, e) {
-				what = "the argument " + shortName(name) + " is not always evaluated"
+			if !shown(d.head, e) {
+				what = "the argument " + shortName(name) + " can hide a part of its value"
 			}
 		}
 		for _, nb := range b.Blocks {
@@ -145,29 +141,27 @@ func shortName(name string) string {
 	return "with another name"
 }
 
-// madeShown reports a count or for_each of which a planned instance shows
-// every part ran: one that is always evaluated, or a conditional that makes nothing on
-// its other side, whose condition is then known to be true or false whole.
+// madeShown reports a count or for_each that is not on the list of shown and
+// that a planned instance shows the whole of all the same: a conditional that
+// makes nothing on its other side, with the side that made the instance on the
+// list and a condition then known to be true or false whole.
 func madeShown(v *view, e hclsyntax.Expression) bool {
-	if eager(v, e) {
-		return true
-	}
 	c, ok := unwrap(e).(*hclsyntax.ConditionalExpr)
 	if !ok {
 		return false
 	}
 	made := madeSide(c)
-	if made == nil || !eager(v, made) {
+	if made == nil || !shown(v, made) {
 		return false
 	}
 	if made == c.FalseResult {
-		return eager(v, c.Condition)
+		return shown(v, c.Condition)
 	}
 	return allTrue(v, c.Condition)
 }
 
-// allTrue reports a condition whose every part ran when it is true: a chain
-// of && in place or behind a local, of parts always evaluated.
+// allTrue reports a condition each part of which is known when it is true: a
+// chain of && in place or behind a local, of parts on the list of shown.
 func allTrue(v *view, e hclsyntax.Expression) bool {
 	switch x := unwrap(e).(type) {
 	case *hclsyntax.BinaryOpExpr:
@@ -179,7 +173,7 @@ func allTrue(v *view, e hclsyntax.Expression) bool {
 			return v.chainLocal(attrName(x.Traversal[1]))
 		}
 	}
-	return eager(v, e)
+	return shown(v, e)
 }
 
 // madeSide is the side of a count or for_each conditional whose other side
@@ -205,20 +199,20 @@ func madeSide(c *hclsyntax.ConditionalExpr) hclsyntax.Expression {
 	return nil
 }
 
-// ran reports a change of an expression that ran wherever its value is
+// used reports a change of an expression that is in its value wherever that is
 // planned: every node from the root of each side to each changed part, and
-// every node of that part, is one Terraform always evaluates. Two sides of
-// one such form are compared part by part; text is compared by its bytes,
-// since a comment sign in a template is text.
-func (d *decomposer) ran(b, h *exprInfo) bool {
+// every node of that part, is on the list of parts. Two sides of one form are
+// compared part by part; text is compared by its bytes, since a comment sign
+// in a template is text.
+func (d *decomposer) used(b, h *exprInfo) bool {
 	bp, okB := parts(b.expr)
 	hp, okH := parts(h.expr)
-	if !okB || !okH || form(b.expr) != form(h.expr) {
-		return eager(d.base, b.expr) && eager(d.head, h.expr)
+	if !okB || !okH || !sameForm(b.expr, h.expr) {
+		return shown(d.base, b.expr) && shown(d.head, h.expr)
 	}
 	// The bytes of a template's text can be those of an interpolation.
 	same := func(x, y hclsyntax.Expression) bool {
-		return fmt.Sprintf("%T", x) == fmt.Sprintf("%T", y) && bytes.Equal(x.Range().SliceBytes(b.src), y.Range().SliceBytes(h.src))
+		return sameForm(x, y) && bytes.Equal(x.Range().SliceBytes(b.src), y.Range().SliceBytes(h.src))
 	}
 	for len(bp) > 0 && len(hp) > 0 && same(bp[0], hp[0]) {
 		bp, hp = bp[1:], hp[1:]
@@ -227,54 +221,43 @@ func (d *decomposer) ran(b, h *exprInfo) bool {
 		bp, hp = bp[:len(bp)-1], hp[:len(hp)-1]
 	}
 	if len(bp) != len(hp) {
-		return !slices.ContainsFunc(bp, func(e hclsyntax.Expression) bool { return !eager(d.base, e) }) &&
-			!slices.ContainsFunc(hp, func(e hclsyntax.Expression) bool { return !eager(d.head, e) })
+		return !slices.ContainsFunc(bp, func(e hclsyntax.Expression) bool { return !shown(d.base, e) }) &&
+			!slices.ContainsFunc(hp, func(e hclsyntax.Expression) bool { return !shown(d.head, e) })
 	}
 	for i := range bp {
-		if !same(bp[i], hp[i]) && !d.ran(&exprInfo{bp[i], b.src}, &exprInfo{hp[i], h.src}) {
+		if !same(bp[i], hp[i]) && !d.used(&exprInfo{bp[i], b.src}, &exprInfo{hp[i], h.src}) {
 			return false
 		}
 	}
 	return true
 }
 
-// form names what an expression with parts is: two of one form are compared
-// part by part.
-func form(e hclsyntax.Expression) string {
-	switch x := unwrap(e).(type) {
-	case *hclsyntax.FunctionCallExpr:
-		return "call " + coreName(x.Name)
-	case *hclsyntax.BinaryOpExpr:
-		return fmt.Sprintf("operator %p", x.Op)
-	case *hclsyntax.UnaryOpExpr:
-		return fmt.Sprintf("operator %p", x.Op)
-	default:
-		return fmt.Sprintf("%T", x)
-	}
+// sameForm reports two expressions of one kind of node, parentheses aside.
+func sameForm(x, y hclsyntax.Expression) bool {
+	return fmt.Sprintf("%T", unwrap(x)) == fmt.Sprintf("%T", unwrap(y))
 }
 
-// parts returns the direct parts of an expression of a form that evaluates
-// every one of them, and false for any other: the closed list of the forms a
-// plan shows the whole of.
+// parts returns the direct parts of an expression of a form that holds the
+// value of every one of them, and false for any other. It is the closed list
+// behind a covered argument: evaluated is not enough, since length([x]) and
+// 0 * x evaluate x and drop it. No function and no operator is on it.
 func parts(e hclsyntax.Expression) ([]hclsyntax.Expression, bool) {
 	switch x := unwrap(e).(type) {
 	case *hclsyntax.TupleConsExpr:
 		return x.Exprs, true
 	case *hclsyntax.ObjectConsExpr:
-		out := make([]hclsyntax.Expression, 0, 2*len(x.Items))
+		out, keys := make([]hclsyntax.Expression, 0, 2*len(x.Items)), map[string]bool{}
 		for _, it := range x.Items {
-			if _, static := staticKey(it.KeyExpr); !static {
+			// The last value of a key written twice hides the others.
+			name, static := staticKey(it.KeyExpr)
+			key := cty.StringVal(name).AsString() // normalized, as Terraform compares keys
+			if !static || keys[key] {
 				return nil, false
 			}
+			keys[key] = true
 			out = append(out, it.KeyExpr, it.ValueExpr)
 		}
 		return out, true
-	case *hclsyntax.FunctionCallExpr:
-		return x.Args, eagerFuncs[coreName(x.Name)] && !x.ExpandFinal
-	case *hclsyntax.BinaryOpExpr:
-		return []hclsyntax.Expression{x.LHS, x.RHS}, x.Op != hclsyntax.OpLogicalAnd && x.Op != hclsyntax.OpLogicalOr
-	case *hclsyntax.UnaryOpExpr:
-		return []hclsyntax.Expression{x.Val}, true
 	case *hclsyntax.TemplateExpr:
 		// A directive is a conditional or a join among the parts; the source
 		// range of one is not relied on, so it refuses the whole template.
@@ -289,15 +272,11 @@ func parts(e hclsyntax.Expression) ([]hclsyntax.Expression, bool) {
 	return nil, false
 }
 
-// coreName is a function name without the namespace of the functions
-// Terraform itself defines.
-func coreName(name string) string { return strings.TrimPrefix(name, "core::") }
-
-// eager reports an expression Terraform evaluates whole: a literal, a
+// shown reports an expression whose value holds every part of it: a literal, a
 // reference with no index, or a form of parts with only such parts. A local
 // is read through its own expression in v; one the view cannot answer for,
 // or of which only an attribute is read, is not.
-func eager(v *view, e hclsyntax.Expression) bool {
+func shown(v *view, e hclsyntax.Expression) bool {
 	switch x := unwrap(e).(type) {
 	case *hclsyntax.LiteralValueExpr, *hclsyntax.ObjectConsKeyExpr:
 		return true // parts returns static keys only
@@ -310,15 +289,15 @@ func eager(v *view, e hclsyntax.Expression) bool {
 		if x.Traversal.RootName() != "local" {
 			return true
 		}
-		return len(x.Traversal) == 2 && v.eagerLocal(attrName(x.Traversal[1]))
+		return len(x.Traversal) == 2 && v.shownLocal(attrName(x.Traversal[1]))
 	}
 	ps, ok := parts(e)
-	return ok && !slices.ContainsFunc(ps, func(p hclsyntax.Expression) bool { return !eager(v, p) })
+	return ok && !slices.ContainsFunc(ps, func(p hclsyntax.Expression) bool { return !shown(v, p) })
 }
 
-// eagerLocal is eager for a local and chainLocal is allTrue for one, each
+// shownLocal is shown for a local and chainLocal is allTrue for one, each
 // decided once per view.
-func (v *view) eagerLocal(name string) bool { return v.decide(v.eager, name, eager) }
+func (v *view) shownLocal(name string) bool { return v.decide(v.shown, name, shown) }
 
 func (v *view) chainLocal(name string) bool { return v.decide(v.chain, name, allTrue) }
 
@@ -337,13 +316,13 @@ func (v *view) decide(known map[string]bool, name string, is func(*view, hclsynt
 	return known[name]
 }
 
-// neverNull reports an expression that has a value whatever its inputs: a
-// literal, a template, a tuple, an object, a comparison or arithmetic.
+// neverNull reports an expression on the list of shown that has a value
+// whatever its inputs: a literal, a template, a tuple or an object.
 func neverNull(e hclsyntax.Expression) bool {
 	switch x := unwrap(e).(type) {
 	case *hclsyntax.LiteralValueExpr:
 		return !x.Val.IsNull()
-	case *hclsyntax.TemplateExpr, *hclsyntax.TupleConsExpr, *hclsyntax.ObjectConsExpr, *hclsyntax.BinaryOpExpr, *hclsyntax.UnaryOpExpr:
+	case *hclsyntax.TemplateExpr, *hclsyntax.TupleConsExpr, *hclsyntax.ObjectConsExpr:
 		return true
 	}
 	return false

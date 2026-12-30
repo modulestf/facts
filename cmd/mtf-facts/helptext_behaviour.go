@@ -79,8 +79,10 @@ whose two expressions are the same: any other is unverifiable, whatever the
 sweep or the claims show. Each difference is listed in
 its changes, and the ones no verified claim explains in outstanding, with complete and an evidence_digest bound to their
 observations. A trigger that selects L4 is covered when its address
-and changed attribute are in a planned example and no claim of it is
-unverifiable. A merged trigger that selects both needs both. A trigger
+and changed attribute are in a planned example, the value planned there holds
+the changed part, and no claim of it is unverifiable. A function or an
+operator can drop the part, so a change inside one is never covered. Covered
+says that an example uses the change, not that it is safe for every caller. A merged trigger that selects both needs both. A trigger
 with follows is verified or covered only when every trigger it follows is,
 covered when one of them is; a dangling id or a cycle leaves it
 unverifiable. An inert

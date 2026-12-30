@@ -55,7 +55,7 @@
       "levels": [
         "L4"
       ],
-      "reason": null
+      "reason": "a part of the changed expression can be missing from the value it gives, and a plan does not show whether it is used"
     },
     {
       "id": "T-002",
