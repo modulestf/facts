@@ -212,6 +212,7 @@ func TestBranchEvidence(t *testing.T) {
 		{"text moves across an input", `"/aws/${var.a}/logs"`, `"/${var.a}/aws/logs"`, reasonNotShown},
 		{"text moves inside a singleton", `["/aws/${var.a}/logs"]`, `["/${var.a}/aws/logs"]`, reasonNotShown},
 		{"two changed parts with a constant", `"/aws/${local.word}/logs"`, `"/${local.word}/aws/logs"`, ""},
+		{"only the old template is constant", `"/aws/aws/logs"`, `"/${var.a}/aws/logs"`, reasonNotShown},
 		{"single element without schema", `["${var.a}-x"]`, `["${var.a}-y"]`, ""},
 		{"implicit number without schema", `"${var.a}0"`, `"${var.a}00"`, reasonNotShown},
 		{"numeric interpolation", `"${var.a}${0}"`, `"${var.a}${0}0"`, reasonNotShown},
@@ -288,6 +289,7 @@ func TestCollectionEvidence(t *testing.T) {
 		{"singleton can still hide a change", "set", `["/aws/${var.a}/logs"]`, `["/${var.a}/aws/logs"]`, StateUnverifiable},
 		{"list addition", "list", `[var.a]`, `[var.a, "api.example.com"]`, StateCovered},
 		{"list replacement", "list", `[var.a, "x"]`, `[var.a, "y"]`, StateCovered},
+		{"list with an unchanged middle", "list", `["x", var.a, "y"]`, `["a", var.a, "b"]`, StateCovered},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			attr := fmt.Sprintf(`{"n":{"type":["%s","string"],"optional":true}}`, c.kind)
@@ -379,6 +381,7 @@ func TestBlockArgumentEvidence(t *testing.T) {
 		{"dynamic, never null", dyn("var.a", arg("1")), dyn("var.a", arg("2")), "dynamic.rule", ""},
 		{"dynamic, removed", dyn("var.a", arg("1")), dyn("var.a", ""), "dynamic.rule", reasonBlockArg},
 		{"dynamic, null", dyn("var.a", arg("1")), dyn("var.a", arg("null")), "dynamic.rule", reasonBlockArg},
+		{"for_each in content is an argument", dyn("var.a", "      for_each = 1\n"), dyn("var.a", "      for_each = null\n"), "dynamic.rule", reasonBlockArg},
 		{"dynamic, nested null", dyn("var.a", nested(arg("1"))), dyn("var.a", nested(arg("null"))), "dynamic.rule", reasonBlockArg},
 		{"dynamic, nested removed", dyn("var.a", nested(arg("1"))), dyn("var.a", nested("")), "dynamic.rule", reasonBlockArg},
 		{"dynamic, conditional, null", dyn("var.a ? [1] : []", arg("1")), dyn("var.a ? [1] : []", arg("null")), "dynamic.rule", reasonBlockArg},
@@ -401,6 +404,8 @@ func TestBlockArgumentEvidence(t *testing.T) {
 		{"for_each and content", dyn("var.a", arg("1")), dyn("var.b", arg("2")), "dynamic.rule", reasonNotShown},
 		{"for_each and content, constants", dyn("[1]", arg("1")), dyn("[1, 2]", arg("2")), "dynamic.rule", ""},
 		{"for_each changes the label", labelled("[1]", "1"), labelled("[2]", "2"), "dynamic.rule", reasonNotShown},
+		{"labels become null", strings.Replace(labelled("[1]", "1"), "[var.b[rule.value]]", `["x"]`, 1),
+			strings.Replace(labelled("[1]", "1"), "[var.b[rule.value]]", "null", 1), "dynamic.rule", reasonBlockArg},
 		{"for_each missing at base", "  dynamic \"rule\" {\n    content {}\n  }\n", dyn("[1]", ""), "dynamic.rule", reasonNotShown},
 		{"for_each missing at head", dyn("[1]", ""), "  dynamic \"rule\" {\n    content {}\n  }\n", "dynamic.rule", reasonNotShown},
 		{"missing iterator label", "  dynamic \"a\" \"b\" { for_each = [1] }\n", "  dynamic { for_each = [1] }\n", "dynamic", reasonNotShown},
@@ -454,7 +459,7 @@ func TestIteratorEvidence(t *testing.T) {
 		if iterator != "" {
 			iterator = "    iterator = " + iterator + "\n"
 		}
-		return "locals { value = \"a\" }\nresource \"a_b\" \"c\" {\n  dynamic \"" + label + "\" {\n" +
+		return "locals { value = \"a\" }\nlocals { items = [1] }\nresource \"a_b\" \"c\" {\n  dynamic \"" + label + "\" {\n" +
 			iterator + "    for_each = " + each + "\n    content {\n" + body + "    }\n  }\n}\n"
 	}
 	const (
@@ -474,6 +479,7 @@ func TestIteratorEvidence(t *testing.T) {
 		{"literal beside iterator", "rule", "", "var.a", "var.a", "      x = { v = rule.value, k = 1 }\n", "      x = { v = rule.value, k = 2 }\n", ""},
 		{"iterator outside its scope", "rule", "var", "[var.a, 1]", "[var.a, 2]", literal, "      x = [\"b\"]\n", ""},
 		{"module local", "rule", "item", "var.a", "var.a", literal, local, ""},
+		{"fixed for_each behind a local", "rule", "", "[2]", "local.items", literal, "      x = [\"b\"]\n", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before := block(c.label, c.iterator, c.before, c.base)
