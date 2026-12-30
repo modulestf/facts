@@ -75,10 +75,9 @@ unverifiable otherwise; an unknown, sensitive or redacted value leaves a value
 claim unverifiable. A trigger is refuted when one of its claims is. A trigger
 that selects L1 or L3 is decided by the tool's own base and head sweep from
 runs with a valid control. The cases are samples, so it verifies only a change
-whose two expressions are the same, or a new local or output value: any other
-is unverifiable, whatever the sweep or the claims show. Each difference is
-listed in its changes, and the ones no verified claim explains in
-outstanding, with complete and an evidence_digest bound to their
+whose two expressions are the same: any other is unverifiable, whatever the
+sweep or the claims show. Each difference is listed in
+its changes, and the ones no verified claim explains in outstanding, with complete and an evidence_digest bound to their
 observations. A trigger that selects L4 is covered when its address
 and changed attribute are in a planned example and no claim of it is
 unverifiable. A merged trigger that selects both needs both. A trigger

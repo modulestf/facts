@@ -357,7 +357,7 @@ func TestInlineLocalsTwoInputs(t *testing.T) {
 }
 
 // sameLadder is a ladder on which every case of tr has one observation, the
-// same at both revisions.
+// same at both revisions and at each level of the sweep that tr selects.
 func sameLadder(tr Trigger) *Ladder {
 	known, control, fixture := true, "valid", strings.Repeat("a", 64)
 	obs := make([]Observation, 0, len(tr.Cases))
@@ -368,8 +368,14 @@ func sameLadder(tr Trigger) *Ladder {
 		}
 		obs = append(obs, Observation{Case: c.ID, Inputs: inputs, Known: &known, Value: raw(1)})
 	}
-	return &Ladder{Coverage: Coverage{Class: "none"}, Runs: []LadderRun{{TriggerID: tr.ID, Level: LevelL1, State: "ran",
-		Control: &control, FixtureSHA256: &fixture, Observations: &Observations{Base: obs, Head: obs}}}}
+	l := &Ladder{Coverage: Coverage{Class: "none"}}
+	for _, lv := range tr.Levels {
+		if lv == LevelL1 || lv == LevelL2 || lv == LevelL3 {
+			l.Runs = append(l.Runs, LadderRun{TriggerID: tr.ID, Level: lv, State: "ran",
+				Control: &control, FixtureSHA256: &fixture, Observations: &Observations{Base: obs, Head: obs}})
+		}
+	}
+	return l
 }
 
 // A sweep that shows no difference proves nothing about two texts that

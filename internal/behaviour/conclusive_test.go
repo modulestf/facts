@@ -161,7 +161,55 @@ func TestSilentSweepUnverifiable(t *testing.T) {
 	}
 }
 
-// The same text, and a new local or output value, are all a sweep decides.
+// A trigger that selects more levels than L1 is held to the same: each level
+// ran and is silent, the example's plan covers the change, and one input past
+// every case still tells the two sides apart.
+func TestSilentSweepOtherLevels(t *testing.T) {
+	t.Parallel()
+	limit := [2]string{`var.x > 10 ? 1 : 0`, `var.x > 10 ? 2 : 0`}
+	for name, tc := range map[string]struct {
+		typ, attr string
+		text      [2]string
+		witness   cty.Value
+		cat       string // a category of the trigger
+		levels    []string
+	}{
+		"a count":             {"number", "count", limit, cty.NumberIntVal(11), CatCountForEach, []string{LevelL1, LevelL2}},
+		"a resource argument": {"number", "size", limit, cty.NumberIntVal(11), CatUnknownPropagation, []string{LevelL1, LevelL3}},
+		// Always evaluated, so the plan covers it.
+		"merged with a plan": {"string", "size", [2]string{`[substr(var.x, 0, 63)]`, `[substr(var.x, 0, 80)]`}, cty.StringVal(strings.Repeat("z", 70)),
+			CatUnknownPropagation, []string{LevelL1, LevelL3, LevelL4}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mod := func(v string) map[string]string {
+				return map[string]string{"main.tf": "variable \"x\" {\n  type = " + tc.typ + "\n}\nresource \"aws_x\" \"r\" {\n  " + tc.attr + " = " + v + "\n}\n"}
+			}
+			tr := onlyTrigger(t, runPair(t, mod(tc.text[0]), mod(tc.text[1]), ""))
+			if !slices.Equal(tr.Levels, tc.levels) || tr.Category != tc.cat && !slices.Contains(tr.AlsoCategories, tc.cat) || len(tr.Cases) == 0 || !sweepSilent(t, tr) {
+				t.Fatalf("%s %v at %v, %d cases", tr.Category, tr.AlsoCategories, tr.Levels, len(tr.Cases))
+			}
+			witness := map[string]cty.Value{"x": tc.witness}
+			if evalText(t, *tr.BaseExpr, witness) == evalText(t, *tr.HeadExpr, witness) {
+				t.Fatal("the witness shows no difference")
+			}
+			l := sameLadder(tr)
+			l.Coverage = Coverage{Class: "complete", Examples: []CoverageExample{{Dir: ".", Head: "planned", Addresses: []string{"aws_x.r"},
+				Attributes: map[string][]string{"aws_x.r": {tc.attr}}}}}
+			ts := evalTrigger(tr, l, nil, nil, nil, false)
+			if ts.State != StateUnverifiable || ts.Complete == nil || *ts.Complete || ts.Reason != reasonDiffers {
+				t.Errorf("%s (%s)", ts.State, ts.Reason)
+			}
+			// The same text is decided at every level it selects.
+			tr.HeadExpr = tr.BaseExpr
+			if ts := evalTrigger(tr, l, nil, nil, nil, false); ts.State == StateUnverifiable || !*ts.Complete {
+				t.Errorf("the same text: %s (%s)", ts.State, ts.Reason)
+			}
+		})
+	}
+}
+
+// The same text is all a sweep decides.
 // Each other pair here is one that sampled inputs do not tell apart and some
 // input, conversion, failure or sensitive mark does.
 func TestInconclusive(t *testing.T) {
@@ -169,8 +217,6 @@ func TestInconclusive(t *testing.T) {
 	mod := func(tr Trigger) Trigger { tr.ChangeKind = cmp.Or(tr.ChangeKind, KindModified); return tr }
 	for name, tr := range map[string]Trigger{
 		"the same text": {BaseExpr: new(`lower(var.x)`), HeadExpr: new(`lower( var.x )`)},
-		"a new local":   {ChangeKind: KindAdded, Category: CatLocalsOutputs, Address: new("local.a"), HeadExpr: new(`lower(var.x)`)},
-		"a new output":  {ChangeKind: KindAdded, Category: CatLocalsOutputs, Address: new("output.o"), Attribute: new("value"), HeadExpr: new(`var.x`)},
 	} {
 		if why := inconclusive(mod(tr)); why != "" {
 			t.Errorf("%s: %s", name, why)
@@ -188,6 +234,8 @@ func TestInconclusive(t *testing.T) {
 		"locals in place":             {Inlined: true, BaseExpr: new(`(1)`), HeadExpr: new(`1`)},
 		"a type":                      {Category: CatTypeValidation, Address: new("var.x"), Attribute: new("type"), BaseExpr: new("any"), HeadExpr: new("string")},
 		"the same text, another type": {BaseExpr: new("var.b"), HeadExpr: new("var.b"), ReferencedInputs: []Input{{Name: "b", Type: "bool", TypeChanged: true}}},
+		"a new local":                 {ChangeKind: KindAdded, Category: CatLocalsOutputs, Address: new("local.a"), HeadExpr: new(`lower(var.x)`)},
+		"a new output":                {ChangeKind: KindAdded, Category: CatLocalsOutputs, Address: new("output.o"), Attribute: new("value"), HeadExpr: new(`var.x`)},
 		"sensitive added":             {ChangeKind: KindAdded, Category: CatLocalsOutputs, Address: new("output.o"), Attribute: new("sensitive"), HeadExpr: new("true")},
 		"depends_on added":            {ChangeKind: KindAdded, Category: CatLocalsOutputs, Address: new("output.o"), Attribute: new("depends_on"), HeadExpr: new("[aws_x.y]")},
 		"an argument added":           {ChangeKind: KindAdded, Category: CatUnclassified, Address: new("aws_x.y"), Attribute: new("value"), HeadExpr: new("var.x")},
@@ -242,9 +290,12 @@ func TestInputTypeChanged(t *testing.T) {
 		base, head string
 		want       bool
 	}{
-		"narrowed":  {"  type = string\n", "  type = bool\n", true},
-		"given one": {"", "  type = bool\n", true},
-		"laid out":  {"  type = bool\n", "  type   =  bool\n", false},
+		"narrowed":                {"  type = string\n", "  type = bool\n", true},
+		"given one":               {"", "  type = bool\n", true},
+		"laid out":                {"  type = bool\n", "  type   =  bool\n", false},
+		"laid out over lines":     {"  type = object({ a = string, b = bool })\n", "  type = object({\n    a = string, # the a\n    b = bool\n  })\n", false},
+		"changed after a comment": {"  type = object({ # c\n    a = string })\n", "  type = object({ # c\n    a = bool })\n", true},
+		"any written out":         {"", "  type = any\n", false},
 	} {
 		r := runPair(t, mod(tc.base, `[var.b, var.c]`), mod(tc.head, `[var.c, var.b]`), "")
 		i := slices.IndexFunc(r.Triggers, func(tr Trigger) bool { return str(tr.Address) == "output.o" })
