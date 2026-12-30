@@ -2,6 +2,7 @@ package behaviour
 
 import (
 	"fmt"
+	"path"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,11 @@ func TestConditionEvidence(t *testing.T) {
 		want              string
 	}{
 		{"self", post("self.n"), "", StateUnverifiable},
+		{"ephemeral lifecycle", "", "ephemeral \"a_b\" \"d\" {\nlifecycle {\n" + condition("precondition", direct) + "}\n}\n", StateUnverifiable},
+		{"count index", "count = 2\n" + post("count.index"), "", StateCovered},
+		{"each unrelated", "for_each = var.b\n" + post("each.key"), "", StateCovered},
+		{"each reads argument", "", "resource \"a_b\" \"d\" {\nfor_each = { key = a_b.c.n }\n" + post("each.value") + "}\n", StateUnverifiable},
+		{"count reads argument", "", "resource \"a_b\" \"d\" {\ncount = length(a_b.c.n)\n" + post("count.index") + "}\n", StateUnverifiable},
 		{"other self attribute", post("self.keep"), "", StateCovered},
 		{"another self", "", "resource \"a_b\" \"d\" {\n" + post("self.n") + "}\n", StateCovered},
 		{"precondition", "", "resource \"a_b\" \"d\" {\nlifecycle {\n" + condition("precondition", direct) + "}\n}\n", StateUnverifiable},
@@ -148,4 +154,78 @@ func TestConditionScope(t *testing.T) {
 	opaque["other.tf.json"] = `{"check":{"hidden":{"assert":{"condition":"${a_b.c.n != 2}","error_message":"no"}}}}`
 	checkConditionEvidence(t, opaque, tree(2, "", "var.b"), "a_b.c", "n", StateUnverifiable)
 	checkConditionEvidence(t, tree(2, "", "var.b"), opaque, "a_b.c", "n", StateUnverifiable)
+}
+
+// The example calls the changed directory directly. Its plan cannot show
+// the effect on a condition in a parent, child or sibling module.
+func TestConditionModules(t *testing.T) {
+	t.Parallel()
+	call := func(source, input string) string {
+		return fmt.Sprintf("module \"x\" {\n source = %q\n x = %s\n}\n", source, input)
+	}
+	output := func(value string) string { return "output \"o\" { value = " + value + " }\n" }
+	const (
+		check    = "output \"ok\" {\n value = true\n precondition {\n condition = %s != \"new\"\n error_message = \"no\"\n }\n}\n"
+		validate = "variable \"x\" {\n validation {\n condition = var.x != \"new\"\n error_message = \"no\"\n }\n}\n"
+		input    = "variable \"x\" {}\n"
+		pass     = "locals { next = var.x }\n"
+	)
+	down := call("./child", "a_b.c.n")
+	up := call("./child", "null") + fmt.Sprintf(check, "module.x.o")
+	for _, c := range []struct {
+		name, dir, root, child, grandchild, want string
+	}{
+		{"down validation", ".", down, validate, "", StateUnverifiable},
+		{"down precondition", ".", down, input + pass + fmt.Sprintf(check, "local.next"), "", StateUnverifiable},
+		{"down twice", ".", down, input + pass + call("./inner", "local.next"), validate, StateUnverifiable},
+		{"down unrelated input", ".", down, input + "variable \"y\" { default = 1 }\n" + fmt.Sprintf(check, "var.y"), "", StateCovered},
+		{"down other field", ".", call("./child", "a_b.c.keep"), validate, "", StateCovered},
+		{"down no condition", ".", down, input, "", StateCovered},
+		{"unrelated directory", ".", "", validate, "", StateCovered},
+		{"up", "child", up, input + output("a_b.c.n"), "", StateUnverifiable},
+		{"up twice", "child/inner", up, input + call("./inner", "var.x") + output("module.x.o"), input + output("a_b.c.n"), StateUnverifiable},
+		{"up through a local", "child", up, input + "locals { n = a_b.c.n }\n" + output("local.n"), "", StateUnverifiable},
+		{"up indexed", "child", strings.Replace(call("./child", "null"), "source =", "count = 1\n source =", 1) + fmt.Sprintf(check, "module.x[0].o"), input + output("a_b.c.n"), "", StateUnverifiable},
+		{"up missing output", "child", up, input, "", StateUnverifiable},
+		{"up unreadable caller", "child", "invalid {", output("a_b.c.n"), "", StateUnverifiable},
+		{"up unknown source", "child", "module \"x\" { source = var.src }\n" + fmt.Sprintf(check, "module.x.o"), output("a_b.c.n"), "", StateUnverifiable},
+		{"up then down to sibling", "child", call("./child", "null") + "module \"y\" {\n source = \"./child/inner\"\n x = module.x.o\n}\n", input + output("a_b.c.n"), validate, StateUnverifiable},
+		{"parent path", ".", output("a_b.c.n"), call("../", "null") + fmt.Sprintf(check, "module.x.o"), "", StateUnverifiable},
+		{"up unrelated output", "child", up, input + output("var.x") + "output \"other\" { value = a_b.c.n }\n", "", StateCovered},
+		{"up no condition", "child", call("./child", "null"), input + output("a_b.c.n"), "", StateCovered},
+		{"up twice unrelated", "child/inner", up, input + call("./inner", "var.x") + output("module.x.o"), input + output("var.x"), StateCovered},
+		{"pass through", ".", down + fmt.Sprintf(check, "module.x.o"), input + output("var.x"), "", StateUnverifiable},
+		{"different caller", ".", down + "module \"y\" {\nsource = \"./child\"\nx = 1\n}\n", validate, "", StateUnverifiable},
+		{"unknown child", ".", down, "", "", StateUnverifiable},
+		{"unreadable child", ".", down, "bad {", "", StateUnverifiable},
+		{"registry", ".", call("example/name/provider", "a_b.c.n"), "", "", StateUnverifiable},
+		{"git", ".", call("git::https://example.com/m.git", "a_b.c.n"), "", "", StateUnverifiable},
+		{"external other input", ".", call("example/name/provider", "var.b"), "", "", StateCovered},
+		{"external providers", ".", call("example/name/provider", "var.b\n providers = { a = a.alias }"), "", "", StateCovered},
+		{"external child of child", ".", down, input + call("example/name/provider", "var.x"), "", StateUnverifiable},
+		{"local child with unknown read", ".", down, input + fmt.Sprintf(check, "local.missing"), "", StateUnverifiable},
+		{"for_each in call", ".", "module \"x\" {\nsource = \"./child\"\nfor_each = { key = a_b.c.n }\nx = each.value\n}\n", validate, "", StateUnverifiable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			file := path.Join(c.dir, "main.tf")
+			tree := func(n string) map[string]string {
+				files := map[string]string{"main.tf": c.root}
+				if c.child != "" {
+					files["child/main.tf"] = c.child
+				}
+				if c.grandchild != "" {
+					files["child/inner/main.tf"] = c.grandchild
+				}
+				files[file] += evidenceVars + "resource \"a_b\" \"c\" {\n n = \"" + n + "\"\n keep = \"other\"\n}\n"
+				return files
+			}
+			r := runPair(t, tree("old"), tree("new"), "")
+			tr := find(t, r, file, "a_b.c", "n")
+			cov := strings.Replace(evidenceCoverage, `"m":"."`, `"m":"`+c.dir+`"`, 1)
+			got := stateByID(evalWith(t, r, ladder(t, "", cov)), tr.ID)
+			if got.State != c.want || c.want == StateUnverifiable && !strings.Contains(got.Reason, reasonCondition) {
+				t.Errorf("got %s (%s), want %s", got.State, got.Reason, c.want)
+			}
+		})
+	}
 }
