@@ -92,8 +92,9 @@ type view struct {
 	unwalked bool
 	// inlined holds the locals resolved so far: see localText.
 	inlined map[string]inlined
-	// eager and chain hold what eagerLocal and chainLocal decided so far.
-	eager, chain map[string]bool
+	// shown, fixed and chain hold what shownLocal, fixedLocal and chainLocal
+	// decided so far.
+	shown, fixed, chain map[string]bool
 }
 
 // viewFile is one parsed .tf file of a view.
@@ -109,7 +110,7 @@ type viewFile struct {
 // every file, so why is the first cause and limit the Limit* token only when
 // every cause it found is that one review tool limit.
 func buildView(t *facts.Tree, dir string, lim facts.Limits) (v *view, why, limit string) {
-	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}, inlined: map[string]inlined{}, eager: map[string]bool{}, chain: map[string]bool{}}
+	v = &view{items: map[string]*item{}, vars: map[string]string{}, providers: map[string]string{}, defaults: map[string]CaseInput{}, inlined: map[string]inlined{}, shown: map[string]bool{}, fixed: map[string]bool{}, chain: map[string]bool{}}
 	if t == nil {
 		return v, "", ""
 	}
@@ -736,6 +737,10 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 		}
 		if ctx != nil && !forced && slices.Contains(levelsOf[cat], LevelL4) {
 			s.reason = d.showsArg(bx, hx, len(prefix) > 0)
+			if blocks && s.reason == "" {
+				// The planned name can be that of the block.
+				s.reason = reasonBlock
+			}
 		}
 		d.add(s)
 		s.levels = nil
@@ -826,7 +831,8 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 		}
 		n := len(d.out)
 		unshown := reasonBlock
-		if len(prefix) == 0 && ctx != nil && planShowsBlock(bg, hg, k) {
+		// A block in place of an argument of its name is not an added one.
+		if len(prefix) == 0 && ctx != nil && bb.Attributes[strings.TrimPrefix(k, "dynamic.")] == nil && planShowsBlock(bg, hg, k) {
 			unshown = d.showsBlock(bi.src, hi.src, first.base, first.head)
 		}
 		s := spec{addr: hi.addr, attr: attr, kind: kind, res: ctx}

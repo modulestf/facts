@@ -176,7 +176,8 @@ func TestSilentSweepOtherLevels(t *testing.T) {
 	}{
 		"a count":             {"number", "count", limit, cty.NumberIntVal(11), CatCountForEach, []string{LevelL1, LevelL2}},
 		"a resource argument": {"number", "size", limit, cty.NumberIntVal(11), CatUnknownPropagation, []string{LevelL1, LevelL3}},
-		// Always evaluated, so the plan covers it.
+		// The plan level refuses a function by itself; the reason is taken out
+		// below, so the sweep alone has to stop it.
 		"merged with a plan": {"string", "size", [2]string{`[substr(var.x, 0, 63)]`, `[substr(var.x, 0, 80)]`}, cty.StringVal(strings.Repeat("z", 70)),
 			CatUnknownPropagation, []string{LevelL1, LevelL3, LevelL4}},
 	} {
@@ -193,6 +194,7 @@ func TestSilentSweepOtherLevels(t *testing.T) {
 			if evalText(t, *tr.BaseExpr, witness) == evalText(t, *tr.HeadExpr, witness) {
 				t.Fatal("the witness shows no difference")
 			}
+			tr.Reason = nil
 			l := sameLadder(tr)
 			l.Coverage = Coverage{Class: "complete", Examples: []CoverageExample{{Dir: ".", Head: "planned", Addresses: []string{"aws_x.r"},
 				Attributes: map[string][]string{"aws_x.r": {tc.attr}}}}}

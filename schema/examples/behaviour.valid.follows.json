@@ -55,7 +55,7 @@
       "levels": [
         "L4"
       ],
-      "reason": null
+      "reason": "the changed part is not a constant at both revisions, so an example can plan the same while another caller does not"
     },
     {
       "id": "T-002",
