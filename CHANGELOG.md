@@ -1,3 +1,12 @@
+# [0.24.0](https://github.com/modulestf/facts/compare/v0.23.8...v0.24.0) (2026-12-30)
+
+
+### Features
+
+* **behaviour:** Take a scope on the plan claims ([#185](https://github.com/modulestf/facts/issues/185)) ([0a99d98](https://github.com/modulestf/facts/commit/0a99d98ba344be3cd24cda9c4d2287be02a3db80)), closes [#176](https://github.com/modulestf/facts/issues/176)
+
+
+
 ## [0.23.8](https://github.com/modulestf/facts/compare/v0.23.7...v0.23.8) (2026-12-30)
 
 
