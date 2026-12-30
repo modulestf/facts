@@ -379,11 +379,13 @@ func TestIteratorEvidence(t *testing.T) {
 	for _, c := range []struct{ name, label, iterator, before, after, base, head, reason string }{
 		{"local at base", "rule", "local", "var.a", "var.a", local, literal, reasonNotShown},
 		{"local at head", "rule", "local", "var.a", "var.a", literal, local, reasonNotShown},
+		{"added read", "rule", "local", "var.a", "var.a", "", local, reasonNotShown},
 		{"implicit local", "local", "", "var.a", "var.a", literal, local, reasonNotShown},
 		{"variable default", "rule", "var", "var.a", "var.a", literal, "      x = [var.value]\n", reasonNotShown},
 		{"changed element", "rule", "", `["a"]`, `["b"]`, lookup + "      k = 1\n", lookup + "      k = 1.0\n", reasonNotShown},
 		{"same element", "rule", "", "var.a", "var.a", lookup + "      k = 1\n", lookup + "      k = 2\n", ""},
 		{"same shadowed read", "rule", "local", "var.a", "var.a", local + "      k = 1\n", local + "      k = 2\n", ""},
+		{"literal beside iterator", "rule", "", "var.a", "var.a", "      x = [rule.value, 1]\n", "      x = [rule.value, 2]\n", ""},
 		{"iterator outside its scope", "rule", "var", "[var.a, 1]", "[var.a, 2]", literal, "      x = [\"b\"]\n", ""},
 		{"module local", "rule", "item", "var.a", "var.a", literal, local, ""},
 	} {
