@@ -58,6 +58,10 @@ func TestConditionEvidence(t *testing.T) {
 		{"unresolved module output", "", check("module.other.result"), StateUnverifiable},
 		{"message only", "", strings.Replace(check("var.b"), "conflict", "${a_b.c.n}", 1), StateCovered},
 		{"provider condition block", "", "resource \"a_b\" \"d\" {\nassert { condition = a_b.c.n }\n}\n", StateCovered},
+		{"provider validation", "", "resource \"a_b\" \"d\" {\nvalidation { condition = a_b.c.n }\n}\n", StateCovered},
+		{"provider precondition", "", "resource \"a_b\" \"d\" {\nprecondition { condition = a_b.c.n }\n}\n", StateCovered},
+		{"provider nested precondition", "", "resource \"a_b\" \"d\" {\nrule {\nprecondition { condition = a_b.c.n }\n}\n}\n", StateCovered},
+		{"check data argument", "", "check \"ok\" {\ndata \"a_b\" \"d\" { condition = a_b.c.n }\n" + condition("assert", "var.b") + "}\n", StateCovered},
 		{"ordinary argument", "", "resource \"a_b\" \"d\" { condition = a_b.c.n }\n", StateCovered},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -66,6 +70,38 @@ func TestConditionEvidence(t *testing.T) {
 			}
 			checkConditionEvidence(t, tree("old"), tree("new"), "a_b.c", "n", c.want)
 		})
+	}
+}
+
+// An unresolved condition prevents plan coverage, but has no bearing on
+// the expression sweep or the evidence for a whole new resource.
+func TestConditionLevels(t *testing.T) {
+	t.Parallel()
+	tree := func(fn, each, extra string) map[string]string {
+		return map[string]string{"main.tf": evidenceVars + fmt.Sprintf(`check "ok" {
+  assert {
+    condition = module.other.result != var.a
+    error_message = "no"
+  }
+}
+resource "a_b" "c" {
+  n = %s(var.b)
+  dynamic "rule" {
+    for_each = %s
+    content { id = 1 }
+  }
+}
+%s
+`, fn, each, extra)}
+	}
+	r := runPair(t, tree("lower", "[1]", ""), tree("upper", "[2]", `resource "a_b" "d" { n = 1 }`), "")
+	if len(r.Triggers) < 3 {
+		t.Fatal("expected a wrapper, for_each and new resource")
+	}
+	for _, tr := range r.Triggers {
+		if strings.Contains(deref(tr.Reason), reasonCondition) {
+			t.Errorf("condition affected %s", tr.ID)
+		}
 	}
 }
 
