@@ -10,8 +10,9 @@ import (
 )
 
 var (
-	exampleFloorFile = regexp.MustCompile(`^examples/[A-Za-z0-9._-]+/[^/]+\.tf$`)
-	localFloorSource = regexp.MustCompile(`^\.{1,2}/[A-Za-z0-9._/-]*$`)
+	exampleFloorFile   = regexp.MustCompile(`^examples/[A-Za-z0-9._-]+/[^/]+\.tf$`)
+	otherTerraformJSON = regexp.MustCompile(`\.tf[[:word:]]+\.json$`)
+	localFloorSource   = regexp.MustCompile(`^\.{1,2}/[A-Za-z0-9._/-]*$`)
 	// A registry address fetches a package outside this tree. Admit only
 	// plain addresses and subdirectories without climbing or globbing.
 	registryFloorSource = regexp.MustCompile(
@@ -20,11 +21,21 @@ var (
 )
 
 // exampleFloor reports the only trigger shape a successful example head
-// plan can settle. A removal has no constraint for init to check.
+// plan can settle: a raised or newly declared, literal Terraform floor.
 func exampleFloor(t Trigger) bool {
-	return t.Category == CatVersionFloor && len(t.AlsoCategories) == 0 &&
-		deref(t.Attribute) == "required_version" && deref(t.Address) == "terraform" &&
-		t.HeadExpr != nil && slices.Equal(t.Levels, []string{LevelCompat}) && exampleFloorFile.MatchString(t.File)
+	compat := t.Category == CatVersionFloor && len(t.AlsoCategories) == 0 && slices.Equal(t.Levels, []string{LevelCompat})
+	core := deref(t.Attribute) == "required_version" && deref(t.Address) == "terraform"
+	file := exampleFloorFile.MatchString(t.File) && path.Clean(t.File) == t.File && isConfigName(t.File)
+	if !compat || !core || !file || t.Inlined || t.HeadExpr == nil {
+		return false
+	}
+
+	added := t.ChangeKind == KindAdded && t.BaseExpr == nil
+	compared := t.ChangeKind == KindModified && t.BaseExpr != nil
+	if (!added && !compared) || len(deref(t.BaseExpr)) > maxExprBytes || len(*t.HeadExpr) > maxExprBytes {
+		return false
+	}
+	return facts.VersionFloorRaised(t.BaseExpr, *t.HeadExpr)
 }
 
 // markExampleFloors runs after trigger merging. Absence of an incoming local
@@ -60,9 +71,10 @@ func collectExampleCallTargets(t *facts.Tree, lim facts.Limits, called map[strin
 		name, dir := path.Base(p), path.Dir(p)
 		e := t.Entries[p]
 		opaque := e.Kind != facts.KindFile && e.Kind != facts.KindOversize
-		wrapper := name == ".gitmodules" || strings.HasSuffix(name, ".tftest.json") ||
-			strings.HasSuffix(name, ".hcl") && name != ".terraform.lock.hcl"
-		if opaque || wrapper || strings.Contains("/"+strings.ToLower(p), "/.terraform/") {
+		hclConfig := strings.HasSuffix(name, ".hcl") && name != ".terraform.lock.hcl" && name != ".tflint.hcl"
+		jsonConfig := otherTerraformJSON.MatchString(name) && !strings.HasSuffix(name, ".tfvars.json")
+		cached := strings.Contains("/"+strings.ToLower(p), "/.terraform/")
+		if opaque || name == ".gitmodules" || hclConfig || jsonConfig || cached {
 			return false, nil
 		}
 		if !isConfigName(p) || parsed[dir] {

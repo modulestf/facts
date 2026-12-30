@@ -52,9 +52,25 @@ func TestExampleVersionFloor(t *testing.T) {
 		{name: "source outside the repository", headEdits: map[string]string{"root-caller.tf": module(`"../other"`)}},
 		{name: "override", headEdits: map[string]string{"root_override.tf": "locals {}\n"}},
 		{name: "unparsed", headEdits: map[string]string{"elsewhere/main.tf": "locals {\n"}},
-		{name: "JSON", headEdits: map[string]string{"root-caller.tf.json": "{}\n"}},
-		{name: "OpenTofu", headEdits: map[string]string{"main.tofu": "locals {}\n"}},
-		{name: "OpenTofu JSON", headEdits: map[string]string{"main.tofu.json": "{}\n"}},
+		{name: "JSON in a directory with no native configuration", headEdits: map[string]string{"elsewhere/main.tf.json": "{}\n"}},
+		{name: "OpenTofu in a directory with no native configuration", headEdits: map[string]string{"elsewhere/main.tofu": "locals {}\n"}},
+		{name: "OpenTofu JSON in a directory with no native configuration", headEdits: map[string]string{"elsewhere/main.tofu.json": "{}\n"}},
+		{name: "component JSON at head", headEdits: map[string]string{
+			"main.tfcomponent.json": `{"component":{"demo":{"source":"./examples/demo"}}}`,
+		}},
+		{name: "stack JSON at base", baseEdits: map[string]string{
+			"main.tfstack.json": `{"stack":{"demo":{"source":"./examples/demo"}}}`,
+		}},
+		{name: "deployment JSON at head", headEdits: map[string]string{
+			"main.tfdeploy.json": `{"deployment":{"demo":{"source":"./examples/demo"}}}`,
+		}},
+		{name: "unrecognized Terraform JSON form", headEdits: map[string]string{"main.tffuture.json": "{}\n"}},
+		{name: "JSON variables do not declare callers", headEdits: map[string]string{"main.tfvars.json": "{}\n"}, want: true},
+		{name: "JSON test configuration", headEdits: map[string]string{"smoke.tftest.json": "{}\n"}},
+		{name: "gitmodules at base", baseEdits: map[string]string{".gitmodules": "# submodule metadata\n"}},
+		{name: "installed module cache", headEdits: map[string]string{"examples/demo/.terraform/modules/modules.json": "{}\n"}},
+		{name: "dependency lock is not configuration", headEdits: map[string]string{"examples/demo/.terraform.lock.hcl": "# lock\n"}, want: true},
+		{name: "linter configuration does not declare callers", headEdits: map[string]string{".tflint.hcl": "config {}\n"}, want: true},
 		{name: "test configuration", headEdits: map[string]string{"smoke.tftest.hcl": "run \"smoke\" {}\n"}},
 		{name: "wrapper configuration", headEdits: map[string]string{"terragrunt.hcl": "{}\n"}},
 		{name: "a root floor and an example floor", baseEdits: map[string]string{"versions.tf": floorBase},
@@ -99,6 +115,17 @@ func TestExampleVersionFloorNeedsSeal(t *testing.T) {
 		}
 		assertExampleFloor(t, r, false)
 	})
+	t.Run("a gitlink at the base", func(t *testing.T) {
+		o := floorOptions(t, map[string]string{floorFile: floorBase}, map[string]string{floorFile: floorHead})
+		if err := os.Mkdir(filepath.Join(o.Base, "gitlink"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Run(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertExampleFloor(t, r, false)
+	})
 	t.Run("a diff cannot establish the seal", func(t *testing.T) {
 		o := floorOptions(t, map[string]string{floorFile: floorBase}, map[string]string{floorFile: floorHead})
 		o.Base = ""
@@ -119,7 +146,7 @@ func TestExampleVersionFloorNeedsSeal(t *testing.T) {
 		assertExampleFloor(t, r, false)
 	})
 	t.Run("the mark alone does not settle a floor", func(t *testing.T) {
-		unsatisfied := "terraform { required_version = \"= 0.0.0\" }\n"
+		unsatisfied := "terraform { required_version = \">= 2.0, < 1.0\" }\n"
 		o := floorOptions(t, map[string]string{floorFile: floorBase}, map[string]string{floorFile: unsatisfied})
 		r, err := Run(o)
 		if err != nil {
@@ -147,6 +174,96 @@ func TestExampleVersionFloorNeedsSeal(t *testing.T) {
 			t.Fatal("a mixed category still qualifies")
 		}
 	})
+}
+
+func TestExampleVersionFloorMove(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, base, head string
+		want             bool
+	}{
+		{name: "null head", base: `">= 1.8"`, head: "null"},
+		{name: "lowered", base: `">= 1.8"`, head: `">= 0.12"`},
+		{name: "upper bound changed", base: `"< 2.0"`, head: `"< 1.8"`},
+		{name: "only an upper bound added", head: `"< 2.0"`},
+		{name: "empty constraint added", head: `""`},
+		{name: "existing floor unchanged", base: `">= 1.8, < 2.0"`, head: `">= 1.8, < 1.9"`},
+		{name: "last lower bound raises the floor", base: `">= 1.0, < 2.0"`, head: `">= 1.0, >= 1.8, < 2.0"`, want: true},
+		{name: "old floor is the highest lower bound", base: `">= 1.0, >= 1.8, < 2.0"`, head: `">= 1.0, >= 1.7, < 2.0"`},
+		{name: "added readable floor", head: `">= 1.8, < 2.0"`, want: true},
+		{name: "added explicit zero floor", head: `">= 0.0.0"`, want: true},
+		{name: "unreadable head clause", base: `">= 1.0"`, head: `">= 1.8, != 1.8.2"`},
+		{name: "unreadable base clause", base: `"> 1.0"`, head: `">= 1.8"`},
+		{name: "null base is a written expression", base: "null", head: `">= 1.8"`},
+		{name: "an oversized base expression is not an absent constraint", base: `"` + strings.Repeat("x", maxExprBytes) + `"`, head: `">= 1.8"`},
+		{name: "interpolation is not literal", base: `">= 1.0"`, head: `"${">= 1.8"}"`},
+		{name: "inlined local is not literal", base: `">= 1.0"`, head: `local.floor`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := func(expr string) string {
+				const locals = "locals { floor = \">= 1.8\" }\n"
+				if expr == "" {
+					return locals + "terraform {}\n"
+				}
+				return locals + "terraform { required_version = " + expr + " }\n"
+			}
+			r, err := Run(floorOptions(t, map[string]string{floorFile: body(tc.base)}, map[string]string{floorFile: body(tc.head)}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(r.Triggers) != 1 || r.Triggers[0].Category != CatVersionFloor {
+				t.Fatalf("want one version floor trigger, got %+v", r.Triggers)
+			}
+			assertExampleFloor(t, r, tc.want)
+		})
+	}
+}
+
+func TestExampleVersionFloorFile(t *testing.T) {
+	t.Parallel()
+	for _, file := range []string{"versions.tf", "modules/demo/versions.tf", "examples/demo/nested/versions.tf", "examples/demo!/versions.tf"} {
+		t.Run(file, func(t *testing.T) {
+			o := floorOptions(t, map[string]string{file: floorBase}, map[string]string{file: floorHead})
+			r, err := Run(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(r.Triggers) != 1 || r.Triggers[0].Category != CatVersionFloor {
+				t.Fatalf("want one version floor trigger, got %+v", r.Triggers)
+			}
+			assertExampleFloor(t, r, false)
+		})
+	}
+}
+
+func TestReadBehaviourRefusesInvalidExampleFloorMark(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, file, head string
+		inlined          bool
+	}{
+		{name: "not an example", file: "versions.tf", head: `">= 1.8"`},
+		{name: "not a clean path", file: "examples/../versions.tf", head: `">= 1.8"`},
+		{name: "Terraform ignores the file", file: "examples/demo/.versions.tf", head: `">= 1.8"`},
+		{name: "not a raise", file: floorFile, head: `">= 0.12"`},
+		{name: "inlined expression is not the literal source", file: floorFile, head: `">= 1.8"`, inlined: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Report{SchemaVersion: SchemaVersion, Triggers: []Trigger{{
+				ID: "T-001", File: tc.file, Category: CatVersionFloor, ChangeKind: KindModified,
+				Attribute: new("required_version"), Address: new("terraform"), Levels: []string{LevelCompat},
+				BaseExpr: new(`">= 1.0"`), HeadExpr: new(tc.head), Inlined: tc.inlined, ExampleVersionFloor: true,
+			}}}
+			doc, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = ReadBehaviour(writeJSON(t, "behaviour.json", string(doc)))
+			if err == nil || !strings.Contains(err.Error(), "not an example version floor") {
+				t.Fatalf("ReadBehaviour error = %v, want invalid example floor", err)
+			}
+		})
+	}
 }
 
 func assertExampleFloor(t *testing.T, r *Report, want bool) {
