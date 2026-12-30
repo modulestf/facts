@@ -52,6 +52,8 @@ func TestAffectedOutOfReach(t *testing.T) {
 		{name: "OpenTofu", extra: map[string]string{reachExample + "/main.tofu": "locals {}\n"}, reason: ReasonAll, fallback: FallbackUnparsed},
 		{name: "OpenTofu JSON", extra: map[string]string{reachExample + "/main.tofu.json": "{}\n"}, reason: ReasonAll, fallback: FallbackUnparsed},
 		{name: "CLI config under metadata", change: map[string]string{".github/.terraformrc": "disable_checkpoint = true\n"}, reason: ReasonAll},
+		{name: "unchanged state can bring in provider code", extra: map[string]string{reachExample + "/terraform.tfstate": "{}\n"}, reason: ReasonAll},
+		{name: "an unchanged variable file is opaque", extra: map[string]string{reachExample + "/terraform.tfvars": "doc = file(\"README.md\")\n"}, reason: ReasonAll},
 		{name: "lock file", change: map[string]string{reachExample + "/.terraform.lock.hcl": "# new\n"}, reason: ReasonTouched},
 		{name: "tfvars", change: map[string]string{reachExample + "/test.auto.tfvars": "x = 2\n"}, reason: ReasonTouched},
 		{name: "JSON tfvars", change: map[string]string{reachExample + "/test.auto.tfvars.json": "{}\n"}, reason: ReasonTouched},

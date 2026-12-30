@@ -26,7 +26,12 @@ func proofInputs(head, base *Tree, changed []string) bool {
 	for _, t := range []*Tree{head, base} {
 		if t.HasGitlinks() || slices.ContainsFunc(t.Paths, func(p string) bool {
 			e := t.Entries[p]
-			return !inertEntry(e) || strings.Contains("/"+strings.ToLower(p), "/.terraform/")
+			name := strings.ToLower(path.Base(p))
+			// State can bring in provider code without a resource block. The
+			// scanner also does not model expressions in variable files.
+			input := strings.HasSuffix(name, ".tfstate") || strings.HasSuffix(name, ".tfstate.backup") ||
+				strings.HasSuffix(name, ".tfvars") || strings.HasSuffix(name, ".tfvars.json")
+			return input || !inertEntry(e) || strings.Contains("/"+strings.ToLower(p), "/.terraform/")
 		}) {
 			return false
 		}
