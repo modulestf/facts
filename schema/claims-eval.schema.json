@@ -35,7 +35,7 @@
               }
             }
           },
-          "complete": {"type": "boolean", "description": "For a trigger the sweep reads (L1, L2 or L3) that is not inert and not refuted: every level it selects ran with a valid control, every required case was observed at both revisions, every observation could be compared, its two expressions are the same or it is a new local or output value, and an L4 or compat level it also selects decided it. Absent for any other trigger."},
+          "complete": {"type": "boolean", "description": "For a trigger the sweep reads (L1, L2 or L3) that is not inert and not refuted: every level it selects ran with a valid control, every required case was observed at both revisions, every observation could be compared, its two expressions are the same, and an L4 or compat level it also selects decided it. Absent for any other trigger."},
           "outstanding": {
             "description": "The differences of the sweep no verified claim explains, as '<trigger id>|<level>|<case id>|<attribute>', sorted. Required when complete is true, [] when none; absent, with complete false and no evidence_digest, when there are more than 256.",
             "type": "array",

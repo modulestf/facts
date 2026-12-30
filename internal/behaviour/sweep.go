@@ -35,9 +35,9 @@ type casePair struct {
 // sweepResult is what the sweep of one trigger found. why is set when the
 // trigger is not verified. complete is set when every selected level ran
 // with a valid control, every required case was observed at both
-// revisions and every observation could be compared, so only the
-// differences no verified claim explains can keep it from verified. pairs
-// are the cases of the levels that ran.
+// revisions and every observation could be compared. It says nothing of an
+// input no case has: see inconclusive, which the trigger's own complete and
+// state also need. pairs are the cases of the levels that ran.
 type sweepResult struct {
 	why      string
 	changes  []Change
@@ -45,11 +45,11 @@ type sweepResult struct {
 	pairs    []casePair
 }
 
-// sweep decides a trigger that selects L1 or L3 from the tool's own sweep:
+// sweep compares the observations of a trigger that selects L1, L2 or L3:
 // every selected level needs base and head observations from runs with a
-// valid control and the same case ids at both revisions. The trigger is
-// verified when no (case, attribute) pair differs, or when verified claims
-// explain every pair that does.
+// valid control and the same case ids at both revisions. why is empty when
+// no (case, attribute) pair differs, or when verified claims explain every
+// pair that does; that alone does not verify the trigger (see inconclusive).
 func sweep(t Trigger, l *Ladder, claims []Claim, verified map[string]bool) sweepResult {
 	var pairs []casePair
 	// A level that cannot be paired makes the trigger unverifiable, but the

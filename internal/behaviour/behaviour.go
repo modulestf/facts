@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/modulestf/facts/internal/facts"
+	"github.com/modulestf/facts/internal/hclnorm"
 	"github.com/modulestf/facts/internal/schema"
 )
 
@@ -572,10 +573,25 @@ func (c *classifier) inputs(v [2]*view, names []string) []Input {
 		if typ == "" && v[0] != nil {
 			typ = v[0].vars[name]
 		}
-		changed := v[0] != nil && v[1] != nil && v[0].vars[name] != "" && v[1].vars[name] != "" && v[0].vars[name] != v[1].vars[name]
-		out = append(out, Input{Name: name, Type: cmp.Or(typ, "any"), TypeChanged: changed, Declaration: declaration(v, name)})
+		b, h := typeKey(v[0], name), typeKey(v[1], name)
+		out = append(out, Input{Name: name, Type: cmp.Or(typ, "any"), TypeChanged: b != "" && h != "" && b != h, Declaration: declaration(v, name)})
 	}
 	return out
+}
+
+// typeKey is the token sequence of a variable's type constraint, "any" when
+// it has none, or "" when the view does not declare the variable. It reads
+// the source: view.vars is one line, on which a comment would hide the rest.
+func typeKey(v *view, name string) string {
+	if v == nil || v.items["variable."+name] == nil {
+		return ""
+	}
+	it := v.items["variable."+name]
+	a := it.block.Body.Attributes["type"]
+	if a == nil {
+		return hclnorm.Key([]byte("any"), false)
+	}
+	return (&exprInfo{a.Expr, it.src}).key()
 }
 
 func compareTriggers(a, b Trigger) int {
