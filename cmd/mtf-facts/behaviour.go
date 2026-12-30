@@ -42,6 +42,7 @@ func newBehaviourCmd() *cobra.Command {
 	f.SortFlags = false
 	f.StringVar(&o.Base, "base", "", behaviourBaseUsage)
 	f.StringVar(&o.Diff, "diff", "", behaviourDiffUsage)
+	f.BoolVar(&o.RepositoryRoot, "repository-root", false, behaviourRepositoryRootUsage)
 	f.StringVar(&o.Schema, "schema", "", behaviourSchemaUsage)
 	f.BoolVar(&asJSON, "json", false, jsonUsage)
 	addTimeoutFlag(cmd, &timeout)

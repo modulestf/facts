@@ -63,6 +63,9 @@ func reportVersions() map[string]int {
 // (testdata/features.txt holds every shipped name). The test that pins the
 // behaviour is named beside each entry.
 var behaviourFeatures = []string{
+	// A Terraform core version floor in a sealed example can be matched to
+	// its own head plan (internal/behaviour TestExampleVersionFloor).
+	"behaviour.example-version-floor",
 	// With --schema, a provider attribute a change adds or removes gets
 	// the null side base_absent or head_absent marks
 	// (internal/behaviour TestAbsentIsNull).

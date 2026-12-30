@@ -54,13 +54,22 @@ union; a trigger with a null side is never merged. At most 40 triggers
 that may need evidence are listed, and apart from them at most 40 that
 no ladder level can verify: a version floor that selects compat alone and
 a moved or renamed address. These stay unverifiable to claims-eval, as
-before. capped counts the rest of both. It never runs Terraform. Exit 0 with the report, 2 on bad input, a limit or the timeout.`
+before. capped counts the rest of both.
+
+With --repository-root and --base, both trees must be full repository
+snapshots. example_version_floor marks a required_version trigger of an
+example no configuration at either revision loads as a module. The host
+still needs that example's own successful plan at the head. The mark is
+absent with --diff or without --repository-root.
+
+It never runs Terraform. Exit 0 with the report, 2 on bad input, a limit or the timeout.`
 	behaviourExample = `  mtf-facts behaviour ./head --diff files.json --json > behaviour.json
   mtf-facts behaviour ./head --base ./base --schema schema.json --json`
-	behaviourBaseUsage      = "base `tree` the change started from"
-	behaviourDiffUsage      = "change as a GitHub pull request files list or a unified diff `file`"
-	behaviourSchemaUsage    = "terraform providers schema -json `file` that decides Optional and Computed, and a null side"
-	behaviourChangeRequired = "give the change with --base or --diff"
+	behaviourBaseUsage           = "base `tree` the change started from"
+	behaviourRepositoryRootUsage = "the head and --base are full repository trees, including all example callers"
+	behaviourDiffUsage           = "change as a GitHub pull request files list or a unified diff `file`"
+	behaviourSchemaUsage         = "terraform providers schema -json `file` that decides Optional and Computed, and a null side"
+	behaviourChangeRequired      = "give the change with --base or --diff"
 )
 
 const (

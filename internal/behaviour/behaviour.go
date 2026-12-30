@@ -21,6 +21,9 @@ type Options struct {
 	Head string
 	Base string // a base tree
 	Diff string // a diff file the base tree is rebuilt from
+	// RepositoryRoot asserts that Head and Base are full repository snapshots.
+	// Without both snapshots, caller-only version floors are not marked.
+	RepositoryRoot bool
 	// Schema is a `terraform providers schema -json` file. Without it every
 	// changed resource argument may be Optional+Computed.
 	Schema string
@@ -29,14 +32,15 @@ type Options struct {
 
 // classifier holds the inputs of one run.
 type classifier struct {
-	head, base *facts.Tree
-	schema     *schema.Set
-	lim        facts.Limits
-	views      map[string][2]*view // dir -> base and head view
-	sites      *scan
-	unreadable bool            // no tree reads a file or holds a link
-	outputs    map[string]bool // file -> addedOutputCovered
-	renamed    map[string]bool // head path of a renamed entry
+	head, base          *facts.Tree
+	schema              *schema.Set
+	lim                 facts.Limits
+	views               map[string][2]*view // dir -> base and head view
+	sites               *scan
+	unreadable          bool            // no tree reads a file or holds a link
+	outputs             map[string]bool // file -> addedOutputCovered
+	renamed             map[string]bool // head path of a renamed entry
+	repositorySnapshots bool            // both inputs are full repository trees
 }
 
 // change is one changed tree entry.
@@ -65,7 +69,11 @@ func Run(o Options) (*Report, error) {
 	} else if base, _, err = facts.ReadDiffBase(head, o.Diff, o.Limits); err != nil {
 		return nil, err
 	}
-	c := &classifier{head: head, base: base, lim: o.Limits, views: map[string][2]*view{}, outputs: map[string]bool{}, renamed: map[string]bool{}}
+	c := &classifier{
+		head: head, base: base, lim: o.Limits,
+		views: map[string][2]*view{}, outputs: map[string]bool{}, renamed: map[string]bool{},
+		repositorySnapshots: o.RepositoryRoot && o.Base != "",
+	}
 	if o.Schema != "" {
 		o.Limits.Stats.Phase("schema")
 		if c.schema, err = schema.Load("", []string{o.Schema}, o.Limits.Deadline); err != nil {
@@ -125,7 +133,11 @@ func (c *classifier) run() (*Report, error) {
 	}
 	specs = append(specs, readTF(changes, specs, sc)...)
 	c.follow(specs)
-	return c.report(changes, specs, inert), nil
+	r := c.report(changes, specs, inert)
+	if err := c.markExampleFloors(r.Triggers); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 // fileChange returns the trigger of a changed file that is not a .tf file,
