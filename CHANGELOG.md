@@ -1,3 +1,12 @@
+## [0.24.1](https://github.com/modulestf/facts/compare/v0.24.0...v0.24.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **behaviour:** Cover only a change every caller of the base gets ([#188](https://github.com/modulestf/facts/issues/188)) ([ef28d35](https://github.com/modulestf/facts/commit/ef28d35ede33bc12471adf6f46668374e03ad295))
+
+
+
 # [0.24.0](https://github.com/modulestf/facts/compare/v0.23.8...v0.24.0) (2026-12-30)
 
 
