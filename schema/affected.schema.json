@@ -24,16 +24,36 @@
           "out_of_reach": {"const": true, "description": "A full base tree and head tree prove that the example's closed configuration graph cannot read the changed documentation or metadata."},
           "unresolved": {"const": true, "description": "Present only with module_root: a repository-root example listed with reason all because the engine could not tell whether it calls the module root."}
         },
-        "if": {"required": ["out_of_reach"]},
-        "then": {"properties": {"reason": {"const": "all"}}, "not": {"required": ["unresolved"]}}
+        "if": {"type": "object", "required": ["out_of_reach"], "properties": {"out_of_reach": true}},
+        "then": {
+          "type": "object",
+          "properties": {"reason": {"const": "all"}},
+          "not": {"type": "object", "required": ["unresolved"], "properties": {"unresolved": true}}
+        }
       }
     },
     "changed": {"type": "array", "items": {"type": "string", "minLength": 1}}
   },
   "allOf": [
     {
-      "if": {"anyOf": [{"required": ["module_root"]}, {"properties": {"fallback": {"type": "string"}}}]},
-      "then": {"properties": {"examples": {"items": {"not": {"required": ["out_of_reach"]}}}}}
+      "if": {
+        "type": "object",
+        "anyOf": [
+          {"type": "object", "required": ["module_root"], "properties": {"module_root": true}},
+          {"type": "object", "properties": {"fallback": {"type": "string"}}}
+        ]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "examples": {
+            "type": ["array", "null"],
+            "items": {"type": "object", "not": {
+              "type": "object", "required": ["out_of_reach"], "properties": {"out_of_reach": true}
+            }}
+          }
+        }
+      }
     }
   ],
   "if": {
