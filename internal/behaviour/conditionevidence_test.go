@@ -39,7 +39,11 @@ func TestConditionEvidence(t *testing.T) {
 		{"through a computed result", "", "data \"a_b\" \"d\" { input = a_b.c.n }\n" + check("data.a_b.d.result"), StateUnverifiable},
 		{"through a block", "", "data \"a_b\" \"d\" {\nrule { id = a_b.c.n }\n}\n" + check("data.a_b.d.result"), StateUnverifiable},
 		{"other resource", "", "resource \"a_b\" \"d\" { n = var.b }\n" + check("a_b.d.n"), StateCovered},
+		{"other data source", "", "data \"a_b\" \"c\" { n = var.b }\n" + check("data.a_b.c.n"), StateCovered},
+		{"data postcondition", "", "data \"a_b\" \"d\" {\nlifecycle {\n" + condition("postcondition", direct) + "}\n}\n", StateUnverifiable},
+		{"data self", "", "data \"a_b\" \"d\" {\nn = var.b\n" + post("self.n") + "}\n", StateCovered},
 		{"qualified resource", "", check("resource.a_b.c.n"), StateUnverifiable},
+		{"qualified unrelated field", "", check("resource.a_b.c.keep"), StateCovered},
 		{"whole reference", "", check("jsonencode(a_b.c)"), StateUnverifiable},
 		{"indirect attribute", "", check("a_b.c[var.b]"), StateUnverifiable},
 		{"instance", "count = 1\n", check("a_b.c[0].n"), StateUnverifiable},
@@ -53,6 +57,7 @@ func TestConditionEvidence(t *testing.T) {
 		{"whole local", "", "locals { obj = a_b.c }\n" + check("local.obj[var.b]"), StateUnverifiable},
 		{"unresolved module output", "", check("module.other.result"), StateUnverifiable},
 		{"message only", "", strings.Replace(check("var.b"), "conflict", "${a_b.c.n}", 1), StateCovered},
+		{"provider condition block", "", "resource \"a_b\" \"d\" {\nassert { condition = a_b.c.n }\n}\n", StateCovered},
 		{"ordinary argument", "", "resource \"a_b\" \"d\" { condition = a_b.c.n }\n", StateCovered},
 	} {
 		t.Run(c.name, func(t *testing.T) {

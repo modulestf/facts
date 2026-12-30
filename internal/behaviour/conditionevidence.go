@@ -133,18 +133,16 @@ func (w *conditionWalker) walk(e hclsyntax.Expression, self string) {
 				obj = w.v.items[self] // data source
 			}
 			steps = tr[1:]
+		case "data":
+			if len(tr) >= 3 {
+				obj = w.v.items["data."+attrName(tr[1])+"."+attrName(tr[2])]
+				steps = tr[3:]
+			}
 		default:
 			tr = facts.Unaliased(tr)
-			n, prefix := 2, "resource."
-			if root == "data" {
-				n, prefix = 3, ""
-			}
-			if len(tr) >= n {
-				key := prefix + tr.RootName()
-				for _, step := range tr[1:n] {
-					key += "." + attrName(step)
-				}
-				obj, steps = w.v.items[key], tr[n:]
+			if len(tr) >= 2 {
+				obj = w.v.items["resource."+tr.RootName()+"."+attrName(tr[1])]
+				steps = tr[2:]
 			}
 		}
 		if obj == nil || obj.block == nil {
