@@ -146,8 +146,9 @@ func TestExampleVersionFloorNeedsSeal(t *testing.T) {
 		assertExampleFloor(t, r, false)
 	})
 	t.Run("the mark alone does not settle a floor", func(t *testing.T) {
-		unsatisfied := "terraform { required_version = \">= 2.0, < 1.0\" }\n"
-		o := floorOptions(t, map[string]string{floorFile: floorBase}, map[string]string{floorFile: unsatisfied})
+		before := `terraform { required_version = ">= 0.1, < 1.0" }` + "\n"
+		unsatisfied := `terraform { required_version = ">= 2.0, < 1.0" }` + "\n"
+		o := floorOptions(t, map[string]string{floorFile: before}, map[string]string{floorFile: unsatisfied})
 		r, err := Run(o)
 		if err != nil {
 			t.Fatal(err)
@@ -188,6 +189,13 @@ func TestExampleVersionFloorMove(t *testing.T) {
 		{name: "only an upper bound added", head: `"< 2.0"`},
 		{name: "empty constraint added", head: `""`},
 		{name: "existing floor unchanged", base: `">= 1.8, < 2.0"`, head: `">= 1.8, < 1.9"`},
+		{name: "raise drops the only upper bound", base: `"< 1.6"`, head: `">= 0.0.1"`},
+		{name: "raise loosens the upper bound", base: `">= 1.0, < 2.0"`, head: `">= 1.8, < 3.0"`},
+		{name: "raise changes upper bound inclusivity", base: `">= 1.0, < 2.0"`, head: `">= 1.8, <= 2.0"`},
+		{name: "raise adds an upper bound", base: `">= 1.0"`, head: `">= 1.8, < 2.0"`},
+		{name: "raise changes a pessimistic bound", base: `"~> 1.0"`, head: `"~> 2.0"`},
+		{name: "raise changes an exact version ceiling", base: `"1.0"`, head: `"= 1.8"`},
+		{name: "raise keeps reordered upper bounds", base: `">= 1.0, < 2.0, <= 3.0"`, head: `"<=3.0, <2.0, >= 1.8"`, want: true},
 		{name: "last lower bound raises the floor", base: `">= 1.0, < 2.0"`, head: `">= 1.0, >= 1.8, < 2.0"`, want: true},
 		{name: "old floor is the highest lower bound", base: `">= 1.0, >= 1.8, < 2.0"`, head: `">= 1.0, >= 1.7, < 2.0"`},
 		{name: "added readable floor", head: `">= 1.8, < 2.0"`, want: true},

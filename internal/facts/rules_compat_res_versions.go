@@ -196,8 +196,9 @@ func floorMove(base, head []constraint) (raised, major, ok bool) {
 }
 
 // VersionFloorRaised reports whether two literal HCL constraint expressions
-// have readable floors and the head raises the floor. When base is absent,
-// the head must declare a readable lower bound.
+// have readable floors and the head raises the floor with the same upper
+// bound clauses. When base is absent, the head must declare a readable
+// lower bound.
 func VersionFloorRaised(base *string, head string) bool {
 	read := func(src string) (constraint, bool) {
 		expr, diags := hclsyntax.ParseExpression([]byte(src), "", hcl.InitialPos)
@@ -221,7 +222,24 @@ func VersionFloorRaised(base *string, head string) bool {
 		return false
 	}
 	raised, _, ok := floorMove([]constraint{b}, []constraint{h})
-	return raised && ok
+	return raised && ok && slices.Equal(upperBoundParts(b.text), upperBoundParts(h.text))
+}
+
+// upperBoundParts collects the clauses of a readable constraint that impose
+// ceilings. An exact or pessimistic constraint can impose both a floor and
+// a ceiling. Compare the clauses independently of order and whitespace.
+func upperBoundParts(text string) []string {
+	var parts []string
+	for part := range strings.SplitSeq(text, ",") {
+		if m := constraintPart.FindStringSubmatch(strings.TrimSpace(part)); m != nil {
+			switch m[1] {
+			case "<", "<=", "=", "", "~>":
+				parts = append(parts, m[1]+m[2])
+			}
+		}
+	}
+	slices.Sort(parts)
+	return parts
 }
 
 // checkVersionConstraintRaised: the Terraform core floor raised, or a
