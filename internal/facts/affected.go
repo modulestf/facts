@@ -22,7 +22,7 @@ const (
 
 // Reasons an example is listed.
 const (
-	ReasonTouched = "touched" // the change touches a path under the example
+	ReasonTouched = "touched" // the change reaches the example directory itself
 	ReasonCaller  = "caller"  // the example calls, by local paths, a module the change touches
 	ReasonAll     = "all"     // every other example
 )
@@ -58,11 +58,13 @@ type AffectedReport struct {
 // AffectedExample is one example directory, "examples/<name>", and why it
 // is listed. With a module root, Dir is repository-relative and Unresolved
 // marks a repository-root example listed with reason all because the engine
-// could not tell whether it calls the module root.
+// could not tell whether it calls the module root. OutOfReach is evidence
+// for skipping the example plan, separate from the ranking reason all.
 type AffectedExample struct {
 	Dir        string `json:"dir"`
 	Reason     string `json:"reason"`
 	Unresolved bool   `json:"unresolved,omitempty"`
+	OutOfReach bool   `json:"out_of_reach,omitempty"`
 }
 
 // Affected reads the head tree and the change, and lists the examples the
@@ -112,7 +114,7 @@ func Affected(o AffectedOptions) (*AffectedReport, error) {
 	}
 
 	rec.Phase("call_graph")
-	edges, fb, err := callGraph(head, o.Limits)
+	edges, open, fb, err := callGraph(head, o.Limits)
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +136,14 @@ func Affected(o AffectedOptions) (*AffectedReport, error) {
 		return r.fallback(FallbackUnparsed, examples), nil
 	}
 	changedDirs := map[string]bool{}
+	proof := o.Base != "" && proofInputs(head, base, r.Changed)
+	if proof {
+		for _, site := range sites {
+			if opaqueRead(site) {
+				open[site.Dir] = true
+			}
+		}
+	}
 	// readers marks the modules whose read sites reach p as changed.
 	readers := func(p string) (bool, error) {
 		reached := false
@@ -159,7 +169,6 @@ func Affected(o AffectedOptions) (*AffectedReport, error) {
 		if dirLoaded(p, h, b) {
 			r.Inert = false
 			changedDirs[path.Dir(p)] = true
-			continue
 		}
 		reached, err := readers(p)
 		if err != nil {
@@ -173,12 +182,13 @@ func Affected(o AffectedOptions) (*AffectedReport, error) {
 	var touched, callers, rest []AffectedExample
 	for _, ex := range examples {
 		switch {
-		case slices.ContainsFunc(r.Changed, func(p string) bool { return strings.HasPrefix(p, ex+"/") }):
+		case changedDirs[ex]:
 			touched = append(touched, AffectedExample{Dir: ex, Reason: ReasonTouched})
 		case reaches(ex, edges, changedDirs):
 			callers = append(callers, AffectedExample{Dir: ex, Reason: ReasonCaller})
 		default:
-			rest = append(rest, AffectedExample{Dir: ex, Reason: ReasonAll})
+			rest = append(rest, AffectedExample{Dir: ex, Reason: ReasonAll,
+				OutOfReach: proof && !reaches(ex, edges, open)})
 		}
 	}
 	r.Examples = slices.Concat([]AffectedExample{}, touched, callers, rest)
@@ -318,22 +328,25 @@ func configDirs(t *Tree) map[string]bool {
 // callGraph parses every module directory of the head tree and returns, per
 // directory, the directories its local module sources name. fallback is set
 // when a directory does not parse, or a module call has no literal source.
-func callGraph(head *Tree, lim Limits) (edges map[string][]string, fallback string, err error) {
+// Open directories may use code the graph does not model.
+func callGraph(head *Tree, lim Limits) (edges map[string][]string, open map[string]bool, fallback string, err error) {
 	edges = map[string][]string{}
+	open = map[string]bool{}
 	for g := range head.gitlinks {
 		if path.Dir(g) == "examples" {
-			return nil, FallbackUnparsed, nil // a submodule example: its module calls cannot be read
+			return nil, nil, FallbackUnparsed, nil // a submodule example: its module calls cannot be read
 		}
 	}
 	dirs := configDirs(head)
 	for _, d := range slices.Sorted(maps.Keys(dirs)) {
 		m, err := ParseDir(head, d, lim)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, "", err
 		}
 		if len(m.Unsupported) > 0 {
-			return nil, FallbackUnparsed, nil
+			return nil, nil, FallbackUnparsed, nil
 		}
+		open[d] = opaqueModule(m)
 		for _, c := range m.ModuleCalls {
 			src := strings.ReplaceAll(c.Source, `\`, "/") // a local path written as on Windows
 			switch {
@@ -343,13 +356,20 @@ func callGraph(head *Tree, lim Limits) (edges map[string][]string, fallback stri
 				if to := path.Join(d, src); to != ".." && !strings.HasPrefix(to, "../") {
 					edges[d] = append(edges[d], to)
 					if head.InGitlink(to) {
-						return nil, FallbackUnparsed, nil // its module calls are a commit the tree does not hold
+						return nil, nil, FallbackUnparsed, nil // its module calls are a commit the tree does not hold
 					}
+					if !dirs[to] || !plainProofPath(c.Source) || strings.Contains(src, "//") || c.VersionSet {
+						open[d] = true
+					}
+				} else {
+					open[d] = true
 				}
+			default:
+				open[d] = true
 			}
 		}
 	}
-	return edges, fallback, nil
+	return edges, open, fallback, nil
 }
 
 // reaches reports whether a walk of the local call graph from ex reaches a

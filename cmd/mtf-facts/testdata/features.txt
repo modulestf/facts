@@ -1,4 +1,5 @@
 # Every feature name version --json has shipped, one per line. Add, never remove.
+affected.example-reachability
 behaviour.declarations
 behaviour.l2-count-for-each
 behaviour.null-sides

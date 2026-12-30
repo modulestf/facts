@@ -109,7 +109,7 @@ func TestAffectedSelection(t *testing.T) {
 		},
 		"nested local module of an example": {
 			set:      map[string]string{"examples/chain/local/main.tf": "module \"root\" {\n  source = \"../../..\"\n}\n"},
-			examples: []string{"touched examples/chain", "all examples/complete", "all examples/registry", "all examples/sub"},
+			examples: []string{"caller examples/chain", "all examples/complete", "all examples/registry", "all examples/sub"},
 		},
 		"non-config file no read site reaches changes no module": {
 			set:      map[string]string{"modules/sub/files/run.py": "print(2)\n"},
@@ -120,10 +120,10 @@ func TestAffectedSelection(t *testing.T) {
 			inert:    true,
 			examples: []string{"all examples/chain", "all examples/complete", "all examples/registry", "all examples/sub"},
 		},
-		"docs in an example is inert but touched": {
+		"unread docs in an example is inert": {
 			set:      map[string]string{"examples/complete/README.md": "# changed\n"},
 			inert:    true,
-			examples: []string{"touched examples/complete", "all examples/chain", "all examples/registry", "all examples/sub"},
+			examples: []string{"all examples/chain", "all examples/complete", "all examples/registry", "all examples/sub"},
 		},
 		"removed submodule file": {
 			set:      map[string]string{"modules/sub/README.md": "", "modules/sub/main.tf": "resource \"null_resource\" \"sub\" {}\n# x\n"},
@@ -315,7 +315,7 @@ func TestAffectedReadSites(t *testing.T) {
 		"an IAM path module argument stays a read site": {
 			hcl:      map[string]string{"examples/sub/iam.tf": "module \"policy\" {\n  source = \"terraform-aws-modules/iam/aws//modules/iam-policy\"\n  path   = \"/\"\n}\n"},
 			change:   readme,
-			examples: []string{"caller examples/sub", "all examples/chain", "all examples/complete", "all examples/registry"},
+			examples: []string{"touched examples/sub", "all examples/chain", "all examples/complete", "all examples/registry"},
 		},
 		"a / variable default stays a read site": {
 			hcl:      map[string]string{"modules/sub/main.tf": "variable \"sep\" {\n  default = \"/\"\n}\nresource \"aws_s3_object\" \"o\" {\n  source = join(var.sep, [path.module, var.doc])\n}\n"},
@@ -325,7 +325,7 @@ func TestAffectedReadSites(t *testing.T) {
 		"an IAM path with a dynamic part stays a read site": {
 			hcl:      map[string]string{"examples/sub/iam.tf": "resource \"aws_iam_role\" \"r\" {\n  path = \"/${var.team}/\"\n}\n"},
 			change:   readme,
-			examples: []string{"caller examples/sub", "all examples/chain", "all examples/complete", "all examples/registry"},
+			examples: []string{"touched examples/sub", "all examples/chain", "all examples/complete", "all examples/registry"},
 		},
 		"an IAM path of path.module and / stays a read site": {
 			hcl:      map[string]string{"modules/sub/main.tf": "resource \"aws_iam_role\" \"r\" {\n  path = \"${path.module}/\"\n}\n"},
