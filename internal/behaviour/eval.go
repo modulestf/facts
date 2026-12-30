@@ -523,8 +523,10 @@ func covered(t Trigger, l *Ladder) (ok bool, why string, arg bool) {
 	if t.Address == nil {
 		return false, "the trigger has no address a plan can show", false
 	}
-	if strings.Contains(deref(t.Reason), reasonBlock) {
-		return false, reasonBlock, false
+	for part := range strings.SplitSeq(deref(t.Reason), "; ") {
+		if slices.ContainsFunc(uncoveredReasons, func(r string) bool { return strings.HasPrefix(part, r) }) {
+			return false, part, false
+		}
 	}
 	addr := *t.Address
 	dir := path.Dir(t.File)
@@ -542,7 +544,9 @@ func covered(t Trigger, l *Ladder) (ok bool, why string, arg bool) {
 			if !addressMatch(a, addr, dir, e) {
 				continue
 			}
-			if t.Attribute == nil {
+			// A call the change adds to a module takes inputs of callers the
+			// example does not stand for; one in the example itself does not.
+			if t.Attribute == nil && (e.Dir == dir || !strings.HasPrefix(addr, "module.")) {
 				return true, fmt.Sprintf("%s is planned in %s", a, e.Dir), false
 			}
 			if strings.HasPrefix(addr, "module.") {

@@ -1,9 +1,13 @@
 package behaviour
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
 // TestBlockEvidence: a plan that lists a block type covers a changed block
@@ -102,6 +106,14 @@ func TestBlockEvidence(t *testing.T) {
 		{"an added static block that holds one", "", "  rule {\n" + inner("var.a") + "  }\n", "rule", StateUnverifiable, reasonBlock},
 		{"an outer argument beside an unchanged inner dynamic block", dyn("rule", "var.a", arg("1")+inner("var.a")), dyn("rule", "var.a", arg("2")+inner("var.a")),
 			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"a dynamic block moved across a static one", static("a") + dyn("rule", "var.a", arg("1")), dyn("rule", "var.a", arg("1")) + static("a"),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"a dynamic block moved across a static one, and the static one edited", static("a") + dyn("rule", "var.a", arg("1")), dyn("rule", "var.a", arg("1")) + static("b"),
+			"dynamic.rule", StateUnverifiable, reasonBlock},
+		{"a dynamic block moved across a static one inside a static block", "  rule {\n    filter {}\n" + inner("var.a") + "  }\n", "  rule {\n" + inner("var.a") + "    filter {}\n  }\n",
+			"rule.dynamic.filter", StateUnverifiable, reasonBlock},
+		{"a dynamic block moved across the escape block", escape + dyn("rule", "var.a", arg("1")), dyn("rule", "var.a", arg("1")) + escape,
+			"dynamic.rule", StateUnverifiable, reasonBlock},
 	}
 	vars := "variable \"a\" {\n  type = any\n}\nvariable \"b\" {\n  type = any\n}\n"
 	cov := `{"class":"complete","examples":[{"dir":"examples/a","head":"planned","base":null,"addresses":["module.m.a_b.c"],
@@ -167,5 +179,64 @@ func TestOverrideFileRefusesDirectory(t *testing.T) {
 				t.Errorf("want refused %v: %s", refused, mustJSON(t, r))
 			}
 		})
+	}
+}
+
+// TestBlockOrder: a move that changes no order across blocks of one type
+// stays inert, and provisioners of two types run in the order written.
+func TestBlockOrder(t *testing.T) {
+	t.Parallel()
+	rule, other := "  rule {}\n", "  dynamic \"other\" {\n    for_each = [1]\n    content {}\n  }\n"
+	local, remote := "  provisioner \"local-exec\" {\n    command = \"a\"\n  }\n", "  provisioner \"file\" {\n    source = \"a\"\n  }\n"
+	tree := func(body string) map[string]string {
+		return map[string]string{"main.tf": "resource \"a_b\" \"c\" {\n" + body + "}\n"}
+	}
+	if r := runPair(t, tree(rule+other), tree(other+rule), ""); !r.Inert || len(r.Triggers) != 0 {
+		t.Errorf("blocks of two types: %s", mustJSON(t, r))
+	}
+	r := runPair(t, tree(local+remote), tree(remote+local), "")
+	if len(r.Triggers) != 1 || r.Inert || deref(r.Triggers[0].Reason) != reasonApplyTime || len(r.Triggers[0].Levels) != 0 || *r.Triggers[0].Line != 2 {
+		t.Errorf("provisioners: %s", mustJSON(t, r))
+	}
+	// A block added in front has its own trigger and no second one.
+	dyn := "  dynamic \"rule\" {\n    for_each = [1]\n    content {}\n  }\n"
+	if r := runPair(t, tree(rule), tree(dyn+rule), ""); len(r.Triggers) != 1 {
+		t.Errorf("an added block: %s", mustJSON(t, r))
+	}
+	// So do the block that is gone and the one in its place.
+	if r := runPair(t, tree(rule), tree(dyn), ""); len(r.Triggers) != 2 {
+		t.Errorf("a block of the other kind: %s", mustJSON(t, r))
+	}
+	// An added "_" block has its own trigger and moves nothing.
+	if r := runPair(t, tree(rule+dyn), tree("  _ {}\n"+rule+dyn), ""); len(r.Triggers) != 1 {
+		t.Errorf("an added escape block: %s", mustJSON(t, r))
+	}
+	// The line is the first block that changed place.
+	r = runPair(t, tree(rule+rule+dyn), tree(rule+dyn+rule), "")
+	if len(r.Triggers) != 1 || *r.Triggers[0].Line != 3 {
+		t.Errorf("the line: %s", mustJSON(t, r))
+	}
+}
+
+// TestBlockOrderLinear: each block is listed once, whatever the number of
+// block types and "_" blocks.
+func TestBlockOrderLinear(t *testing.T) {
+	t.Parallel()
+	const n = 100
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "t%d {}\n_ {}\n", i)
+	}
+	f, diags := hclsyntax.ParseConfig([]byte(b.String()), "", hcl.InitialPos)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+	order, escapes := blockOrder(f.Body.(*hclsyntax.Body))
+	listed := 0
+	for _, ps := range order {
+		listed += len(ps)
+	}
+	if listed != n || escapes != n {
+		t.Errorf("%d blocks listed, %d escapes, want %d each", listed, escapes, n)
 	}
 }

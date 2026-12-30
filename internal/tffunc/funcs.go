@@ -76,3 +76,29 @@ func Pure() map[string]bool {
 		"convert", "list", "map",
 	)
 }
+
+// Eager returns the built-in functions that evaluate every argument on each
+// call and pick none of them as the result. The result can still hide an
+// argument, as merge does with a key a later one sets. It names what is in, not what is
+// left out: a function added to the table does not count until it is named
+// here. Left out are those that pick among their arguments or elements (try,
+// can, coalesce, coalescelist, lookup, element, one, slice, min, max, index)
+// and those that read a file or a template. It panics on a name that is not
+// in the table.
+func Eager() map[string]bool {
+	m := map[string]bool{}
+	for _, n := range []string{
+		"abs", "base64decode", "base64encode", "base64sha256", "base64sha512", "basename", "ceil", "chomp",
+		"cidrhost", "cidrnetmask", "cidrsubnet", "cidrsubnets", "compact", "concat", "distinct", "flatten", "floor",
+		"format", "formatlist", "indent", "join", "jsondecode", "jsonencode", "keys", "length", "lower", "md5",
+		"merge", "parseint", "replace", "reverse", "sha1", "sha256", "sha512", "sort", "split", "strrev", "substr",
+		"title", "tobool", "tolist", "tomap", "tonumber", "toset", "tostring", "trim", "trimprefix", "trimspace",
+		"trimsuffix", "upper", "urlencode", "values", "yamldecode", "yamlencode", "zipmap",
+	} {
+		if !all[n] {
+			panic(fmt.Sprintf("tffunc: %q is not a built-in function", n))
+		}
+		m[n] = true
+	}
+	return m
+}
