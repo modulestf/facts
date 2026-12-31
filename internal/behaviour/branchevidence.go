@@ -269,8 +269,13 @@ func (d *decomposer) used(b, h *exprInfo, shape argumentShape) bool {
 	if !okB || !okH || !sameForm(b.expr, h.expr) {
 		return false
 	}
-	// The bytes of a template's text can be those of an interpolation.
+	// Indented heredocs can give identical source slices different values
+	// when the least-indented line changes elsewhere in the template.
 	same := func(x, y hclsyntax.Expression) bool {
+		if a, ok := unwrap(x).(*hclsyntax.LiteralValueExpr); ok {
+			b, ok := unwrap(y).(*hclsyntax.LiteralValueExpr)
+			return ok && a.Val.RawEquals(b.Val)
+		}
 		return sameForm(x, y) && bytes.Equal(x.Range().SliceBytes(b.src), y.Range().SliceBytes(h.src))
 	}
 	compare := func(x, y hclsyntax.Expression, ty cty.Type) bool {

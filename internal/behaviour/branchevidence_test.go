@@ -368,6 +368,9 @@ func TestArgumentConversionEvidence(t *testing.T) {
 		{"nested list", `"nested_type":{"nesting_mode":"list"` + fields, `[{id=var.a}]`, `[{id=var.a}, {id="x"}]`, StateCovered},
 		{"nested set", `"nested_type":{"nesting_mode":"set"` + fields, `[{id=var.a}]`, `[{id=var.a}, {id="x"}]`, StateUnverifiable},
 		{"number", `"type":"number"`, `"${var.a}0"`, `"${var.a}00"`, StateUnverifiable},
+		// Deindenting the last line moves a space across the interpolation.
+		// Both prefixes span the same bytes. Only an empty input hides the move.
+		{"indented heredoc", `"type":"string"`, "<<-EOF\n\n    ${var.a} \n    end\n  EOF\n", "<<-EOF\n\n    ${var.a}\n   end\n  EOF\n", StateUnverifiable},
 		{"string with moved text", `"type":"string"`, `"/aws/${var.a}/logs"`, `"/${var.a}/aws/logs"`, StateUnverifiable},
 		{"string", `"type":"string"`, `"${var.a}0"`, `"${var.a}00"`, StateCovered},
 	} {
@@ -375,7 +378,7 @@ func TestArgumentConversionEvidence(t *testing.T) {
 			sch := writeJSON(t, "schema.json", `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/a":{
 				"resource_schemas":{"a_b":{"version":0,"block":{"attributes":{"n":{"optional":true,`+c.attr+`}}}}}}}}`)
 			tree := func(expr string) map[string]string {
-				return map[string]string{"main.tf": evidenceVars + "resource \"a_b\" \"c\" { n = " + expr + " }\n"}
+				return map[string]string{"main.tf": evidenceVars + "resource \"a_b\" \"c\" {\n n = " + expr + "\n}\n"}
 			}
 			r := runPair(t, tree(c.base), tree(c.head), sch)
 			tr := find(t, r, "main.tf", "a_b.c", "n")
