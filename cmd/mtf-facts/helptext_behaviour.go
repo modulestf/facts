@@ -54,13 +54,35 @@ union; a trigger with a null side is never merged. At most 40 triggers
 that may need evidence are listed, and apart from them at most 40 that
 no ladder level can verify: a version floor that selects compat alone and
 a moved or renamed address. These stay unverifiable to claims-eval, as
-before. capped counts the rest of both. It never runs Terraform. Exit 0 with the report, 2 on bad input, a limit or the timeout.`
+before. capped counts the rest of both.
+
+With --repository-root and --base, both trees must be full repository
+snapshots. A host with a module root prefix must omit --repository-root.
+example_version_floor marks a sole required_version floor trigger in a
+.tf file directly in examples/<name>, with <name> in [A-Za-z0-9._-].
+Its literal head floor must be newly declared or raise the readable base
+floor with the same upper-bound clauses. The example must have no local
+module caller at either revision. The host still needs that example's
+own successful head plan.
+
+The mark is absent across the run without --repository-root, with --diff,
+or with an incomplete read-site scan, a gitlink, link, special or
+unreadable entry, .gitmodules, a .terraform/ cache, or a filename
+containing .tf, .tofu or .hcl, ignoring case. The allow list is
+successfully parsed *.tf, *.tfvars, *.tfvars.<word> (including
+*.tfvars.json), *.tfstate, *.tfstate.backup, *.tftpl, *.pkr.hcl,
+.terraform.lock.hcl and .tflint.hcl. A <word> suffix uses only ASCII
+letters, digits or underscores. All module sources must be plain
+registry addresses or resolvable local paths within the repository.
+
+It never runs Terraform. Exit 0 with the report, 2 on bad input, a limit or the timeout.`
 	behaviourExample = `  mtf-facts behaviour ./head --diff files.json --json > behaviour.json
   mtf-facts behaviour ./head --base ./base --schema schema.json --json`
-	behaviourBaseUsage      = "base `tree` the change started from"
-	behaviourDiffUsage      = "change as a GitHub pull request files list or a unified diff `file`"
-	behaviourSchemaUsage    = "terraform providers schema -json `file` that decides Optional and Computed, and a null side"
-	behaviourChangeRequired = "give the change with --base or --diff"
+	behaviourBaseUsage           = "base `tree` the change started from"
+	behaviourRepositoryRootUsage = "the head and --base are full repository trees, including all example callers"
+	behaviourDiffUsage           = "change as a GitHub pull request files list or a unified diff `file`"
+	behaviourSchemaUsage         = "terraform providers schema -json `file` that decides Optional and Computed, and a null side"
+	behaviourChangeRequired      = "give the change with --base or --diff"
 )
 
 const (

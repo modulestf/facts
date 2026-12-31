@@ -24,32 +24,33 @@ var zeroVersion = version.Must(version.NewVersion("0.0.0"))
 // constraintFloor is the lowest version a constraint allows: the highest of
 // its >=, ~>, = and bare lower bounds, or 0.0.0 with none. ok is false for a
 // constraint it cannot read: > or != may move the floor by an amount the
-// text does not give.
-func constraintFloor(c string) (floor *version.Version, ok bool) {
+// text does not give. declared records whether the text gives a lower bound.
+func constraintFloor(c string) (floor *version.Version, declared, ok bool) {
 	floor = zeroVersion
 	if strings.TrimSpace(c) == "" {
-		return floor, true
+		return floor, declared, true
 	}
 	for p := range strings.SplitSeq(c, ",") {
 		m := constraintPart.FindStringSubmatch(strings.TrimSpace(p))
 		if m == nil {
-			return nil, false
+			return nil, false, false
 		}
 		switch m[1] {
 		case "<", "<=":
 			continue
 		case ">", "!=":
-			return nil, false
+			return nil, false, false
 		}
 		v, err := version.NewVersion(m[2])
 		if err != nil {
-			return nil, false
+			return nil, false, false
 		}
+		declared = true
 		if v.GreaterThan(floor) {
 			floor = v
 		}
 	}
-	return floor, true
+	return floor, declared, true
 }
 
 // constraint is one version constraint as written: its text, whether it is
@@ -70,7 +71,7 @@ func floorOf(cs []constraint) (*version.Version, bool) {
 		if !c.literal {
 			return nil, false
 		}
-		v, ok := constraintFloor(c.text)
+		v, _, ok := constraintFloor(c.text)
 		if !ok {
 			return nil, false
 		}
@@ -192,6 +193,53 @@ func floorMove(base, head []constraint) (raised, major, ok bool) {
 		return false, false, false
 	}
 	return hf.GreaterThan(bf), hf.Segments()[0] > bf.Segments()[0], true
+}
+
+// VersionFloorRaised reports whether two literal HCL constraint expressions
+// have readable floors and the head raises the floor with the same upper
+// bound clauses. When base is absent, the head must declare a readable
+// lower bound.
+func VersionFloorRaised(base *string, head string) bool {
+	read := func(src string) (constraint, bool) {
+		expr, diags := hclsyntax.ParseExpression([]byte(src), "", hcl.InitialPos)
+		if diags.HasErrors() {
+			return constraint{}, false
+		}
+		text, ok := literalString(expr)
+		return constraint{text: text, literal: ok}, ok
+	}
+
+	h, ok := read(head)
+	if !ok {
+		return false
+	}
+	if base == nil {
+		_, declared, ok := constraintFloor(h.text)
+		return declared && ok
+	}
+	b, ok := read(*base)
+	if !ok {
+		return false
+	}
+	raised, _, ok := floorMove([]constraint{b}, []constraint{h})
+	return raised && ok && slices.Equal(upperBoundParts(b.text), upperBoundParts(h.text))
+}
+
+// upperBoundParts collects the clauses of a readable constraint that impose
+// ceilings. An exact or pessimistic constraint can impose both a floor and
+// a ceiling. Compare the clauses independently of order and whitespace.
+func upperBoundParts(text string) []string {
+	var parts []string
+	for part := range strings.SplitSeq(text, ",") {
+		if m := constraintPart.FindStringSubmatch(strings.TrimSpace(part)); m != nil {
+			switch m[1] {
+			case "<", "<=", "=", "", "~>":
+				parts = append(parts, m[1]+m[2])
+			}
+		}
+	}
+	slices.Sort(parts)
+	return parts
 }
 
 // checkVersionConstraintRaised: the Terraform core floor raised, or a

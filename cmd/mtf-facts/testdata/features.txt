@@ -1,5 +1,6 @@
 # Every feature name version --json has shipped, one per line. Add, never remove.
 behaviour.declarations
+behaviour.example-version-floor
 behaviour.l2-count-for-each
 behaviour.null-sides
 behaviour.off-ladder-cap
@@ -44,6 +45,7 @@ flag:affected:timeout
 flag:behaviour:base
 flag:behaviour:diff
 flag:behaviour:json
+flag:behaviour:repository-root
 flag:behaviour:schema
 flag:behaviour:stats-file
 flag:behaviour:timeout

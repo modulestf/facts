@@ -25,7 +25,7 @@ func TestConstraintFloor(t *testing.T) {
 		"latest":            "unreadable",
 	} {
 		got := "unreadable"
-		if v, ok := constraintFloor(c); ok {
+		if v, _, ok := constraintFloor(c); ok {
 			got = v.String()
 		}
 		if got != want {

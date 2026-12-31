@@ -88,6 +88,9 @@ var behaviourFeatures = []string{
 	// for_each at the head with the inputs and references it reads
 	// (internal/behaviour TestResourceGate).
 	"behaviour.resource-gate",
+	// A Terraform core version floor in a sealed example can be matched to
+	// its own head plan (internal/behaviour TestExampleVersionFloor).
+	"behaviour.example-version-floor",
 	// claims-eval takes cases_where on the plan-* predicates, says in the
 	// reason of a verified claim which cases it names, and lists in outside
 	// the other cases where the claim does not hold or is not shown

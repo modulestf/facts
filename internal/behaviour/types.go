@@ -126,11 +126,15 @@ type Trigger struct {
 	// AlsoCategories are the categories of the triggers merged into this
 	// one: same file, line, base and head expression. An optional field.
 	AlsoCategories []string `json:"also_categories,omitempty"`
-	ChangeKind     string   `json:"change_kind"`
-	Address        *string  `json:"address"`
-	Attribute      *string  `json:"attribute"`
-	BaseExpr       *string  `json:"base_expr"`
-	HeadExpr       *string  `json:"head_expr"`
+	// ExampleVersionFloor marks a Terraform core constraint at the head of
+	// an example no configuration in either repository tree calls as a module.
+	// The host still needs that example's successful head plan.
+	ExampleVersionFloor bool    `json:"example_version_floor,omitempty"`
+	ChangeKind          string  `json:"change_kind"`
+	Address             *string `json:"address"`
+	Attribute           *string `json:"attribute"`
+	BaseExpr            *string `json:"base_expr"`
+	HeadExpr            *string `json:"head_expr"`
 	// ReferencedInputs are the variables the expressions read, with their
 	// declared types.
 	ReferencedInputs []Input `json:"referenced_inputs"`

@@ -49,6 +49,7 @@
             "uniqueItems": true,
             "items": {"$ref": "#/properties/triggers/items/properties/category"}
           },
+          "example_version_floor": {"const": true, "description": "A Terraform core floor at the head of an example that no configuration in either repository tree calls as a module. A successful plan of that example at the head is still required."},
           "change_kind": {"$ref": "#/$defs/change_kind"},
           "address": {"type": ["string", "null"]},
           "attribute": {"type": ["string", "null"]},
@@ -153,6 +154,22 @@
         "if": {"type": "object", "required": ["levels"], "properties": {"levels": {"type": "array", "maxItems": 0}}},
         "then": {"type": "object", "properties": {"reason": {"type": "string"}}},
         "allOf": [
+          {"if": {"type": "object", "required": ["example_version_floor"], "properties": {"example_version_floor": true}},
+           "then": {"type": "object", "properties": {
+             "file": {"type": "string", "pattern": "^examples/[A-Za-z0-9._-]+/[^./][^/]*\\.tf$",
+               "not": {"type": "string", "pattern": "^examples/\\.{1,2}/|[/_]override\\.tf$"}},
+             "change_kind": {"enum": ["added", "modified"]},
+             "inlined": {"const": false},
+             "category": {"const": "provider-version-floor-change"},
+             "address": {"const": "terraform"},
+             "attribute": {"const": "required_version"},
+             "head_expr": {"type": "string"},
+             "levels": {"const": ["compat"]}
+           },
+           "if": {"properties": {"change_kind": {"const": "added"}}},
+           "then": {"properties": {"base_expr": {"type": "null"}}},
+           "else": {"properties": {"base_expr": {"type": "string"}}},
+           "not": {"type": "object", "required": ["also_categories"], "properties": {"also_categories": true}}}},
           {"if": {"type": "object", "required": ["base_absent"], "properties": {"base_absent": {"const": true}}},
            "then": {"type": "object", "required": ["base_expr"], "properties": {"base_expr": {"const": "null"}}}},
           {"if": {"type": "object", "required": ["head_absent"], "properties": {"head_absent": {"const": true}}},

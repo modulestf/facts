@@ -188,6 +188,9 @@ func ReadBehaviour(file string) (*Report, error) {
 			return nil, fmt.Errorf("behaviour: trigger id %q is malformed or used twice", t.ID)
 		}
 		seen[t.ID] = true
+		if t.ExampleVersionFloor && !exampleFloor(t) {
+			return nil, fmt.Errorf("behaviour: trigger %s is not an example version floor", t.ID)
+		}
 		if t.Follows != nil && len(t.Levels) > 0 {
 			return nil, fmt.Errorf("behaviour: trigger %s follows other triggers and selects levels", t.ID)
 		}

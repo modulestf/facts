@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "inert": false,
+  "entries": [
+    {
+      "path": "examples/demo/versions.tf",
+      "change_kind": "modified",
+      "inert": false,
+      "trigger_ids": [
+        "T-001"
+      ]
+    }
+  ],
+  "triggers": [
+    {
+      "id": "T-001",
+      "file": "examples/demo/versions.tf",
+      "line": 2,
+      "category": "provider-version-floor-change",
+      "example_version_floor": true,
+      "change_kind": "modified",
+      "address": "terraform",
+      "attribute": "required_version",
+      "base_expr": "\">= 1.0\"",
+      "head_expr": "\">= 1.8\"",
+      "referenced_inputs": [],
+      "contextual_refs": [],
+      "pure": true,
+      "levels": [
+        "compat"
+      ],
+      "reason": null,
+      "also_categories": [
+        "literal-argument-change"
+      ]
+    }
+  ],
+  "capped": 0
+}
