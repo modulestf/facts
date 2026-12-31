@@ -1,3 +1,17 @@
+# [0.25.0](https://github.com/modulestf/facts/compare/v0.24.1...v0.25.0) (2026-12-31)
+
+
+### Bug Fixes
+
+* **behaviour:** Refuse plan coverage for hidden iterator and set changes ([#190](https://github.com/modulestf/facts/issues/190)) ([8a501fa](https://github.com/modulestf/facts/commit/8a501fa53ab0bce9951b05c946e8bcf01efbc9be)), closes [#193](https://github.com/modulestf/facts/issues/193)
+
+
+### Features
+
+* **behaviour:** mark Terraform floors in sealed examples ([#192](https://github.com/modulestf/facts/issues/192)) ([1f57aa1](https://github.com/modulestf/facts/commit/1f57aa1cdb6e49014b40f4641800ce1190de5660))
+
+
+
 ## [0.24.1](https://github.com/modulestf/facts/compare/v0.24.0...v0.24.1) (2026-12-30)
 
 
