@@ -5,6 +5,8 @@ import (
 	"path"
 	"strings"
 	"testing"
+
+	"github.com/modulestf/facts/internal/facts"
 )
 
 // The example can pass var.a = "other", while var.a = "new" starts
@@ -30,13 +32,13 @@ func TestConditionEvidence(t *testing.T) {
 	}{
 		{"self", post("self.n"), "", StateUnverifiable},
 		{"ephemeral lifecycle", "", "ephemeral \"a_b\" \"d\" {\nlifecycle {\n" + condition("precondition", direct) + "}\n}\n", StateUnverifiable},
-		{"count index", "count = 2\n" + post("count.index"), "", StateCovered},
-		{"each unrelated", "for_each = var.b\n" + post("each.key"), "", StateCovered},
+		{"count index", "count = 2\n" + post("count.index"), "", StateUnverifiable},
+		{"each unrelated", "for_each = var.b\n" + post("each.key"), "", StateUnverifiable},
 		{"missing count", post("count.index"), "", StateUnverifiable},
-		{"each outside owner", "", "locals { key = each.key }\n" + check("local.key"), StateUnverifiable},
+		{"each on another owner", "", "resource \"a_b\" \"d\" {\nfor_each = var.b\n" + post("each.key") + "}\n", StateCovered},
 		{"each reads argument", "", "resource \"a_b\" \"d\" {\nfor_each = { key = a_b.c.n }\n" + post("each.value") + "}\n", StateUnverifiable},
 		{"count reads argument", "", "resource \"a_b\" \"d\" {\ncount = length(a_b.c.n)\n" + post("count.index") + "}\n", StateUnverifiable},
-		{"other self attribute", post("self.keep"), "", StateCovered},
+		{"other self attribute", post("self.keep"), "", StateUnverifiable},
 		{"another self", "", "resource \"a_b\" \"d\" {\n" + post("self.n") + "}\n", StateCovered},
 		{"precondition", "", "resource \"a_b\" \"d\" {\nlifecycle {\n" + condition("precondition", direct) + "}\n}\n", StateUnverifiable},
 		{"output", "", "output \"o\" {\nvalue = 1\n" + condition("precondition", direct) + "}\n", StateUnverifiable},
@@ -51,7 +53,7 @@ func TestConditionEvidence(t *testing.T) {
 		{"data postcondition", "", "data \"a_b\" \"d\" {\nlifecycle {\n" + condition("postcondition", direct) + "}\n}\n", StateUnverifiable},
 		{"data self", "", "data \"a_b\" \"d\" {\nn = var.b\n" + post("self.n") + "}\n", StateCovered},
 		{"qualified resource", "", check("resource.a_b.c.n"), StateUnverifiable},
-		{"qualified unrelated field", "", check("resource.a_b.c.keep"), StateCovered},
+		{"qualified unrelated field", "", check("resource.a_b.c.keep"), StateUnverifiable},
 		{"whole reference", "", check("jsonencode(a_b.c)"), StateUnverifiable},
 		{"indirect attribute", "", check("a_b.c[var.b]"), StateUnverifiable},
 		{"instance", "count = 1\n", check("a_b.c[0].n"), StateUnverifiable},
@@ -59,17 +61,18 @@ func TestConditionEvidence(t *testing.T) {
 		{"locals", "", chain + check("local.next"), StateUnverifiable},
 		{"unused local", "", chain + check("var.b"), StateCovered},
 		{"shared local", "", "locals { x = var.b }\n" + check("coalesce(local.x, local.x)"), StateCovered},
-		{"local of another attribute", "", "locals { other = a_b.c.keep }\n" + check("local.other"), StateCovered},
+		{"local of another attribute", "", "locals { other = a_b.c.keep }\n" + check("local.other"), StateUnverifiable},
 		{"missing local", "", check("local.missing"), StateUnverifiable},
-		{"cycle", "", "locals { x = local.y }\nlocals { y = local.x }\n" + check("local.y"), StateUnverifiable},
+		{"unrelated cycle", "", "locals { x = local.y }\nlocals { y = local.x }\n" + check("local.y"), StateCovered},
+		{"cycle with a read", "", "locals { x = coalesce(local.y, a_b.c.n) }\nlocals { y = local.x }\n" + check("local.y"), StateUnverifiable},
 		{"whole local", "", "locals { obj = a_b.c }\n" + check("local.obj[var.b]"), StateUnverifiable},
 		{"unresolved module output", "", check("module.other.result"), StateUnverifiable},
-		{"message only", "", strings.Replace(check("var.b"), "conflict", "${a_b.c.n}", 1), StateCovered},
+		{"message only", "", strings.Replace(check("var.b"), "conflict", "${a_b.c.n}", 1), StateUnverifiable},
 		{"provider condition block", "", "resource \"a_b\" \"d\" {\nassert { condition = a_b.c.n }\n}\n", StateCovered},
 		{"provider validation", "", "resource \"a_b\" \"d\" {\nvalidation { condition = a_b.c.n }\n}\n", StateCovered},
 		{"provider precondition", "", "resource \"a_b\" \"d\" {\nprecondition { condition = a_b.c.n }\n}\n", StateCovered},
 		{"provider nested precondition", "", "resource \"a_b\" \"d\" {\nrule {\nprecondition { condition = a_b.c.n }\n}\n}\n", StateCovered},
-		{"check data argument", "", "check \"ok\" {\ndata \"a_b\" \"d\" { condition = a_b.c.n }\n" + condition("assert", "var.b") + "}\n", StateCovered},
+		{"check data argument", "", "check \"ok\" {\ndata \"a_b\" \"d\" { condition = a_b.c.n }\n" + condition("assert", "var.b") + "}\n", StateUnverifiable},
 		{"ordinary argument", "", "resource \"a_b\" \"d\" { condition = a_b.c.n }\n", StateCovered},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -201,11 +204,19 @@ func TestConditionModules(t *testing.T) {
 	for _, c := range []struct {
 		name, dir, root, child, grandchild, want string
 	}{
+		{"null source", "child", "module \"x\" { source = true ? null : \"./child\" }\n", output("a_b.c.n"), "", StateUnverifiable},
+		{"call count", ".", "module \"x\" {\n source = \"./child\"\n count = a_b.c.n == \"new\" ? 1 : 0\n x = 1\n}\n", validate, "", StateUnverifiable},
+		{"call for_each", ".", "module \"x\" {\n source = \"./child\"\n for_each = a_b.c.n == \"new\" ? {k=1} : {}\n x = 1\n}\n", validate, "", StateUnverifiable},
+		{"call count two levels", ".", "module \"x\" {\n source = \"./child\"\n count = a_b.c.n == \"new\" ? 1 : 0\n}\n", call("./inner", "1"), validate, StateUnverifiable},
+		{"call length", ".", "module \"x\" {\n source = \"./child\"\n count = a_b.c.n == \"new\" ? 1 : 0\n}\n" + fmt.Sprintf(check, "length(module.x)"), output("1"), "", StateUnverifiable},
+		{"registry count", ".", "module \"x\" {\n source = \"example/name/provider\"\n count = a_b.c.n == \"new\" ? 1 : 0\n}\n", "", "", StateUnverifiable},
+		{"git for_each", ".", "module \"x\" {\n source = \"git::https://example.com/m.git\"\n for_each = a_b.c.n == \"new\" ? {k=1} : {}\n}\n", "", "", StateUnverifiable},
+		{"call depends_on", ".", "module \"x\" {\n source = \"./child\"\n depends_on = [a_b.c]\n x = 1\n}\n", validate, "", StateUnverifiable},
 		{"down validation", ".", down, validate, "", StateUnverifiable},
 		{"down precondition", ".", down, input + localBinding + fmt.Sprintf(check, "local.next"), "", StateUnverifiable},
 		{"down twice", ".", down, input + localBinding + call("./inner", "local.next"), validate, StateUnverifiable},
-		{"down unrelated input", ".", down, input + "variable \"y\" { default = 1 }\n" + fmt.Sprintf(check, "var.y"), "", StateCovered},
-		{"down other field", ".", call("./child", "a_b.c.keep"), validate, "", StateCovered},
+		{"down unrelated input", ".", down, input + "variable \"y\" { default = 1 }\n" + fmt.Sprintf(check, "var.y"), "", StateUnverifiable},
+		{"down other field", ".", call("./child", "a_b.c.keep"), validate, "", StateUnverifiable},
 		{"down no condition", ".", down, input, "", StateCovered},
 		{"unrelated directory", ".", "", validate, "", StateCovered},
 		{"up", "child", up, input + output("a_b.c.n"), "", StateUnverifiable},
@@ -220,7 +231,7 @@ func TestConditionModules(t *testing.T) {
 		{"up invalid source", "child", "module \"x\" { source = 3 }\n" + fmt.Sprintf(check, "module.x.o"), output("a_b.c.n"), "", StateUnverifiable},
 		{"up then down to sibling", "child", call("./child", "null") + "module \"y\" {\n source = \"./child/inner\"\n x = module.x.o\n}\n", input + output("a_b.c.n"), validate, StateUnverifiable},
 		{"parent path", ".", output("a_b.c.n"), call("../", "null") + fmt.Sprintf(check, "module.x.o"), "", StateUnverifiable},
-		{"up unrelated output", "child", up, input + output("var.x") + "output \"other\" { value = a_b.c.n }\n", "", StateCovered},
+		{"up unrelated output", "child", up, input + output("var.x") + "output \"other\" { value = a_b.c.n }\n", "", StateUnverifiable},
 		{"up no condition", "child", call("./child", "null"), input + output("a_b.c.n"), "", StateCovered},
 		{"up twice unrelated", "child/inner", up, input + call("./inner", "var.x") + output("module.x.o"), input + output("var.x"), StateCovered},
 		{"pass through", ".", down + fmt.Sprintf(check, "module.x.o"), input + output("var.x"), "", StateUnverifiable},
@@ -256,5 +267,131 @@ func TestConditionModules(t *testing.T) {
 				t.Errorf("got %s (%s), want %s", got.State, got.Reason, c.want)
 			}
 		})
+	}
+}
+
+func TestConditionBlockReads(t *testing.T) {
+	t.Parallel()
+	const assertion = `
+check "ok" {
+  assert {
+    condition = %s != var.a
+    error_message = "bad"
+  }
+}
+`
+	const pre = `
+  lifecycle {
+    precondition {
+      condition = var.a != "new"
+      error_message = "bad"
+    }
+  }
+}
+`
+	const dynamic = `
+resource "a_b" "d" {
+  dynamic "rule" {
+    for_each = %s
+    %s
+    content { key = %s.value }
+  }
+}
+`
+	const scoped = `
+check "ok" {
+  data "a_b" "d" { n = %s }
+  assert {
+    condition = data.a_b.d.n != var.a
+    error_message = "bad"
+  }
+}
+`
+	for _, tc := range []struct{ name, extra, want string }{
+		{"owner count", "resource \"a_b\" \"d\" {\n count = a_b.c.n == \"new\" ? 1 : 0\n" + pre, StateUnverifiable},
+		{"owner for_each", "resource \"a_b\" \"d\" {\n for_each = a_b.c.n == \"new\" ? {k=1} : {}\n" + pre, StateUnverifiable},
+		{"owner independent", "resource \"a_b\" \"d\" {\n count = 1\n" + pre, StateCovered},
+		{"explicit dependency", "resource \"a_b\" \"d\" {\n depends_on = [a_b.c]\n" + pre, StateUnverifiable},
+		{"computed sibling", "resource \"a_b\" \"d\" {\n bucket = null\n bucket_prefix = a_b.c.n\n}\n" + fmt.Sprintf(assertion, "a_b.d.bucket"), StateUnverifiable},
+		{"provider alias", "resource \"a_b\" \"d\" {\n provider = aws.x\n" + pre, StateCovered},
+		{"provider configuration", "provider \"aws\" {\n alias = x\n region = a_b.c.n\n}\nresource \"a_b\" \"d\" {\n provider = aws.x\n" + pre, StateUnverifiable},
+		{"iterator", fmt.Sprintf(dynamic, "var.b", "", "rule") + fmt.Sprintf(assertion, "a_b.d.result"), StateCovered},
+		{"custom iterator", fmt.Sprintf(dynamic, "var.b", "iterator = item", "item") + fmt.Sprintf(assertion, "a_b.d.result"), StateCovered},
+		{"iterator source", fmt.Sprintf(dynamic, "[a_b.c.n]", "iterator = item", "item") + fmt.Sprintf(assertion, "a_b.d.result"), StateUnverifiable},
+		{"ephemeral", "ephemeral \"a_b\" \"d\" { n = var.b }\n" + fmt.Sprintf(assertion, "ephemeral.a_b.d.id"), StateCovered},
+		{"ephemeral dependency", "ephemeral \"a_b\" \"d\" { n = a_b.c.n }\n" + fmt.Sprintf(assertion, "ephemeral.a_b.d.id"), StateUnverifiable},
+		{"scoped data", fmt.Sprintf(scoped, "var.b"), StateCovered},
+		{"scoped dependency", fmt.Sprintf(scoped, "a_b.c.n"), StateUnverifiable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := func(n string) map[string]string {
+				return map[string]string{"main.tf": evidenceVars + "resource \"a_b\" \"c\" { n = \"" + n + "\" }\n" + tc.extra}
+			}
+			checkConditionEvidence(t, tree("old"), tree("new"), "a_b.c", "n", tc.want)
+		})
+	}
+}
+
+func TestConditionCallers(t *testing.T) {
+	t.Parallel()
+	for _, dir := range []string{"examples/demo", "tests/demo", "wrappers", "modules/examples/demo", "modules/demo", "examples2"} {
+		t.Run(dir, func(t *testing.T) {
+			tree := func(n int) map[string]string {
+				return map[string]string{
+					"main.tf": fmt.Sprintf("resource \"a_b\" \"c\" { n = %d }\noutput \"o\" { value = a_b.c.n }\n", n),
+					dir + "/main.tf": fmt.Sprintf(`module "x" { source = %q }
+module "external" {
+ source = "example/name/provider"
+ x = module.x.o
+}
+`, strings.Repeat("../", strings.Count(dir, "/")+1)),
+				}
+			}
+			want := StateCovered
+			if dir == "modules/demo" || dir == "examples2" {
+				want = StateUnverifiable
+			}
+			checkConditionEvidence(t, tree(1), tree(2), "a_b.c", "n", want)
+		})
+	}
+}
+
+func TestConditionBudget(t *testing.T) {
+	t.Parallel()
+	// A parse failure outside the changed directory must carry its limit
+	// through claims evaluation, even if the change itself decomposes.
+	deep := "locals { x = " + strings.Repeat("(", 100) + "1" + strings.Repeat(")", 100) + " }\n"
+	files := func(n int) map[string]string {
+		return map[string]string{
+			"main.tf":       fmt.Sprintf("resource \"a_b\" \"c\" { n = %d }\n", n),
+			"other/main.tf": deep,
+		}
+	}
+	tr := find(t, runPair(t, files(1), files(2), ""), "main.tf", "a_b.c", "n")
+	if tr.Limit != LimitParser || evalOne(tr, noLadder()).Limit != LimitParser {
+		t.Errorf("missing condition scan limit: %+v", tr)
+	}
+	// The larger unchanged file fits one scan per revision, not two.
+	tree := func(n int) string {
+		return writeTree(t, map[string]string{
+			"main.tf":       fmt.Sprintf("resource \"a_b\" \"c\" { n = %d }\n", n),
+			"other/main.tf": "locals { values = [" + strings.Repeat("1,", 2000) + "] }\n",
+		})
+	}
+	base, head := tree(1), tree(2)
+	for _, tc := range []struct {
+		budget int64
+		want   string
+	}{{12000, ""}, {1, LimitParser}} {
+		lim := facts.DefaultLimits.StartRun()
+		lim.MaxRunTokens = tc.budget
+		r, err := Run(Options{Base: base, Head: head, Limits: lim})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := onlyTrigger(t, r)
+		if tr.Limit != tc.want || evalOne(tr, noLadder()).Limit != tc.want {
+			t.Errorf("%d tokens: %+v", tc.budget, tr)
+		}
 	}
 }

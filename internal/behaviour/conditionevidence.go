@@ -1,6 +1,7 @@
 package behaviour
 
 import (
+	"cmp"
 	"path"
 	"slices"
 	"strings"
@@ -12,173 +13,184 @@ import (
 	"github.com/modulestf/facts/internal/facts"
 )
 
-const reasonCondition = "an unchanged module condition may read this argument and fail for another caller"
+const reasonCondition = "an unchanged condition or a call to an unavailable module may depend on this block"
 
-type conditionKey struct{ owner, kind, expr string }
-
-type conditionExpr struct {
-	owner *item
-	expr  hclsyntax.Expression
+type planBlock struct{ dir, addr string }
+type conditionKey struct {
+	owner      planBlock
+	kind, expr string
 }
 
-// conditions indexes the assertions Terraform evaluates with this module.
-// Test runs live outside its .tf files. Compare the condition itself, since
-// its owner or its error message can change without changing the predicate.
-func conditions(v *view) map[conditionKey]conditionExpr {
-	out := map[conditionKey]conditionExpr{}
-	for _, it := range v.items {
-		if it.block == nil {
-			continue
-		}
-		add := func(b *hclsyntax.Block) {
-			if e := conditionOf(b, it.src); e != nil {
-				out[conditionKey{it.addr, b.Type, e.key()}] = conditionExpr{it, e.expr}
-			}
-		}
-		for _, b := range it.block.Body.Blocks {
-			switch {
-			case b.Type == "lifecycle":
-				for _, c := range b.Body.Blocks {
-					if c.Type == "precondition" || c.Type == "postcondition" {
-						add(c)
-					}
-				}
-			case it.kind == itemOutput && b.Type == "precondition",
-				it.kind == itemVariable && b.Type == "validation",
-				it.block.Type == "check" && b.Type == "assert":
-				add(b)
-			}
-		}
-	}
-	return out
+// Keep edges from a block to its dependencies. One walk from all condition
+// owners then answers which changed blocks can reach any of them, including
+// over cycles. A provider can compute one attribute from its siblings.
+type conditionGraph struct {
+	tree       *facts.Tree
+	seen       map[string]bool
+	deps       map[planBlock][]planBlock
+	conditions map[conditionKey]bool
+	calls      map[planBlock]string
+	opaque     bool
+	limit      string
 }
 
-// A missing attribute means the entire object. A missing address means an
-// indirect read that cannot be narrowed to one object.
-type conditionRead struct{ addr, attr string }
-
-// checkConditions starts at unchanged conditions in every module, including
-// unchanged callers and callees. Keep the two call graphs separate: the same
-// condition can read different objects after a call or local changes.
-func (c *classifier) checkConditions(specs []spec) {
-	candidate := func(s spec) bool {
-		return s.res != nil && s.reason == "" && !s.forEachOnly && slices.Contains(levelsOf[s.cat], LevelL4)
+func newConditionGraph(t *facts.Tree) *conditionGraph {
+	return &conditionGraph{
+		tree: t, seen: map[string]bool{}, deps: map[planBlock][]planBlock{},
+		conditions: map[conditionKey]bool{}, calls: map[planBlock]string{},
 	}
-	if !slices.ContainsFunc(specs, candidate) {
+}
+
+func ignoredCaller(dir string) bool {
+	for part := range strings.SplitSeq(dir, "/") {
+		switch part {
+		case "examples", "tests", "wrappers":
+			return true
+		}
+	}
+	return false
+}
+
+// The read-site scan already parses the tree. Retain the edges, not the ASTs.
+func (g *conditionGraph) file(p string, body *hclsyntax.Body, err error) {
+	g.seen[p] = true
+	dir := path.Dir(p)
+	if err != nil || body == nil || overrideName(path.Base(p)) {
+		g.calls[planBlock{dir, ""}] = ""
+		if !ignoredCaller(dir) {
+			g.opaque = true
+		}
+		if facts.IsLimitError(err) {
+			g.limit = LimitParser
+		}
 		return
 	}
-	base, head := c.conditionModules(c.base, 0), c.conditionModules(c.head, 1)
-	for dir, b := range base {
-		h := head[dir]
-		if b == nil || h == nil {
-			continue
-		}
-		after := conditions(h.v)
-		for k, before := range conditions(b.v) {
-			if a, ok := after[k]; ok {
-				b.walk(before.expr, before.owner)
-				h.walk(a.expr, a.owner)
-			}
-		}
+	if _, ok := g.deps[planBlock{dir, ""}]; !ok {
+		g.deps[planBlock{dir, ""}] = nil
 	}
-	for i := range specs {
-		s := &specs[i]
-		if !candidate(*s) {
-			continue
-		}
-		dir := path.Dir(s.file)
-		top, _, _ := strings.Cut(strings.TrimPrefix(s.attr, "dynamic."), ".")
-		for _, w := range []*conditionWalker{base[dir], head[dir]} {
-			if w == nil || w.reads[conditionRead{}] || w.reads[conditionRead{s.addr, ""}] || w.reads[conditionRead{s.addr, top}] {
-				s.reason = reasonCondition
-			}
-		}
-	}
-}
-
-// A condition reads a call argument through var in the child, and an
-// output through module in the parent. Bind both directions before walking.
-// All calls of a module share its definitions, so each read reaches every
-// caller that supplies the variable.
-type conditionInput struct {
-	caller *conditionWalker
-	call   *item
-	arg    *hclsyntax.Attribute
-}
-
-func (c *classifier) conditionModules(tree *facts.Tree, side int) map[string]*conditionWalker {
-	modules := map[string]*conditionWalker{}
-	opaque := false
-	for _, p := range tree.Paths {
-		dir := path.Dir(p)
-		if !isConfigName(p) {
-			if !ignoredName(path.Base(p)) && (strings.HasSuffix(p, ".tf.json") || strings.HasSuffix(p, ".tofu") || strings.HasSuffix(p, ".tofu.json")) {
-				opaque = true
+	for _, b := range body.Blocks {
+		name := strings.Join(b.Labels, ".")
+		addr := b.Type + "." + name
+		switch b.Type {
+		case "locals":
+			for name, a := range b.Body.Attributes {
+				k := planBlock{dir, "local." + name}
+				g.add(k)
+				g.refs(k, a.Expr, nil, false)
 			}
 			continue
-		}
-		if _, seen := modules[dir]; seen {
-			continue
-		}
-		v := c.views[dir][side]
-		if v == nil {
-			v, _, _ = buildView(tree, dir, c.lim)
-		}
-		if v == nil {
-			opaque = true
-			modules[dir] = nil
-			continue
-		}
-		modules[dir] = &conditionWalker{v: v, reads: map[conditionRead]bool{}, done: map[hclsyntax.Node]bool{},
-			children: map[string]*conditionWalker{}, inputs: map[string][]conditionInput{}}
-	}
-	for dir, w := range modules {
-		if w == nil {
-			continue
-		}
-		for _, it := range w.v.items {
-			if it.kind != itemModule {
-				continue
+		case "resource":
+			addr = name
+		case "variable":
+			addr = "var." + name
+		case "module", "output", "check", "ephemeral", "data":
+		case "provider":
+			if a := b.Body.Attributes["alias"]; a != nil {
+				addr += "." + hcl.ExprAsKeyword(a.Expr)
 			}
-			src, known := conditionSource(dir, it.block.Body)
-			if !known {
-				opaque = true
-			}
-			child := modules[src]
-			w.children[it.addr] = child
-			if child != nil {
-				for name, arg := range it.block.Body.Attributes {
-					child.inputs[name] = append(child.inputs[name], conditionInput{w, it, arg})
+		default:
+			continue
+		}
+		k := planBlock{dir, addr}
+		g.add(k)
+		if b.Type == "module" {
+			// A reference to module.x can read any output. The child's
+			// existence depends only on the call, never on its outputs.
+			call := planBlock{dir, "@" + addr}
+			g.deps[k] = append(g.deps[k], call)
+			if !ignoredCaller(dir) {
+				src, ok := conditionSource(dir, b.Body)
+				g.calls[call] = src
+				if !ok {
+					g.opaque = true
 				}
 			}
+			k = call
 		}
-	}
-	for _, w := range modules {
-		if w == nil {
-			continue
+		if b.Type == "output" {
+			out := planBlock{dir, "@outputs"}
+			g.deps[out] = append(g.deps[out], k)
 		}
-		if w.v.unwalked {
-			w.unknown()
+		add := func(c *hclsyntax.Block) {
+			if e := conditionOf(c, g.tree.Entries[p].Data); e != nil {
+				g.conditions[conditionKey{k, c.Type, e.key()}] = true
+			}
 		}
-		if opaque {
-			// A caller we cannot inspect could name any exported value.
-			w.output("")
-		}
-		for addr, child := range w.children {
-			if child == nil {
-				// No fetched modules: any input may reach a condition.
-				call := w.v.items[addr]
-				for name, arg := range call.block.Body.Attributes {
-					switch name {
-					case "source", "version", "providers", "depends_on", "count", "for_each":
-						continue
+		for _, c := range b.Body.Blocks {
+			switch {
+			case c.Type == "lifecycle":
+				for _, a := range c.Body.Blocks {
+					if a.Type == "precondition" || a.Type == "postcondition" {
+						add(a)
 					}
-					w.follow(arg, call)
 				}
+			case b.Type == "variable" && c.Type == "validation", b.Type == "check" && c.Type == "assert", b.Type == "output" && c.Type == "precondition":
+				add(c)
+			case b.Type == "check" && c.Type == "data":
+				// A check-scoped data source is part of the check itself.
+				g.add(planBlock{dir, "data." + strings.Join(c.Labels, ".")})
 			}
 		}
+		g.body(k, b, nil)
 	}
-	return modules
+}
+
+func (g *conditionGraph) add(k planBlock) {
+	all := planBlock{k.dir, ""}
+	g.deps[all] = append(g.deps[all], k)
+	if _, ok := g.deps[k]; !ok {
+		g.deps[k] = nil
+	}
+}
+
+func (g *conditionGraph) body(k planBlock, b *hclsyntax.Block, scope []string) {
+	inner := scope
+	if b.Type == "dynamic" && len(b.Labels) == 1 {
+		name := b.Labels[0]
+		if a := b.Body.Attributes["iterator"]; a != nil {
+			name = hcl.ExprAsKeyword(a.Expr)
+		}
+		inner = append(scope, name)
+	}
+	for name, a := range b.Body.Attributes {
+		if b.Type == "variable" && name == "type" || b.Type == "dynamic" && name == "iterator" || b.Type == "provider" && name == "alias" {
+			continue
+		}
+		active := scope
+		if b.Type == "dynamic" && name == "labels" {
+			active = inner
+		}
+		provider := b.Type == "module" && name == "providers" || (b.Type == "resource" || b.Type == "data" || b.Type == "ephemeral") && name == "provider"
+		g.refs(k, a.Expr, active, provider)
+	}
+	for _, c := range b.Body.Blocks {
+		g.body(k, c, inner)
+	}
+}
+
+func (g *conditionGraph) refs(k planBlock, e hclsyntax.Expression, scope []string, provider bool) {
+	for _, tr := range e.Variables() {
+		root := tr.RootName()
+		if slices.Contains(scope, root) {
+			continue
+		}
+		switch root {
+		case "each", "count", "self", "path", "terraform":
+			continue
+		}
+		tr = facts.Unaliased(tr)
+		addr := tr.RootName()
+		if len(tr) > 1 {
+			addr += "." + attrName(tr[1])
+		}
+		if (root == "data" || root == "ephemeral") && len(tr) > 2 {
+			addr += "." + attrName(tr[2])
+		}
+		if provider {
+			addr = "provider." + addr
+		}
+		g.deps[k] = append(g.deps[k], planBlock{k.dir, addr})
+	}
 }
 
 // Resolve only literal local sources in the tree. Never follow a path on
@@ -196,168 +208,97 @@ func conditionSource(dir string, b *hclsyntax.Body) (string, bool) {
 	return "", false
 }
 
-type conditionWalker struct {
-	v          *view
-	reads      map[conditionRead]bool
-	done       map[hclsyntax.Node]bool
-	children   map[string]*conditionWalker
-	inputs     map[string][]conditionInput
-	allOutputs bool
-}
-
-func (w *conditionWalker) input(name string) {
-	bindings := w.inputs[name]
-	delete(w.inputs, name)
-	for _, b := range bindings {
-		b.caller.follow(b.arg, b.call)
+// An incomplete scan can leave files after a malformed or unsupported one.
+// Only those files still need parsing. An unreadable caller could consume
+// any exported value.
+func (g *conditionGraph) finish(lim facts.Limits) {
+	for _, p := range g.tree.Paths {
+		if g.seen[p] {
+			continue
+		}
+		name := path.Base(p)
+		if ignoredName(name) {
+			continue
+		}
+		e := g.tree.Entries[p]
+		switch {
+		case isConfigName(p) && e.Kind == facts.KindFile:
+			b, err := facts.ParseBodyOnly(p, e.Data, lim)
+			g.file(p, b, err)
+		case isConfigName(p), strings.HasSuffix(p, ".tf.json"), strings.HasSuffix(p, ".tofu"), strings.HasSuffix(p, ".tofu.json"):
+			g.file(p, nil, nil)
+			if e.Kind == facts.KindOversize {
+				g.limit = LimitFileSize
+			}
+		}
 	}
 }
 
-func (w *conditionWalker) unknown() {
-	if w.reads[conditionRead{}] {
+// All blocks in a child depend on its call, including the count or
+// for_each that creates the instance. A module reference can consume any
+// output. Share the edges through one node per directory in each direction.
+func (g *conditionGraph) affected(other *conditionGraph) map[planBlock]bool {
+	var todo []planBlock
+	for key := range g.conditions {
+		if other.conditions[key] {
+			todo = append(todo, key.owner)
+		}
+	}
+	for call, child := range g.calls {
+		if _, ok := g.deps[planBlock{child, ""}]; child == "" || !ok {
+			todo = append(todo, call)
+			continue
+		}
+		parents := planBlock{child, "@calls"}
+		g.deps[parents] = append(g.deps[parents], call)
+		ref := planBlock{call.dir, strings.TrimPrefix(call.addr, "@")}
+		g.deps[ref] = append(g.deps[ref], planBlock{child, "@outputs"})
+	}
+	if g.opaque {
+		for k := range g.deps {
+			if k.addr == "@outputs" {
+				todo = append(todo, k)
+			}
+		}
+	}
+	seen := map[planBlock]bool{}
+	for len(todo) > 0 {
+		k := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		deps, ok := g.deps[k]
+		if !ok && (k.addr == "@outputs" || !strings.HasPrefix(k.addr, "@") && !strings.HasPrefix(k.addr, "provider.")) {
+			// An unresolved name could read any block in its directory.
+			todo = append(todo, planBlock{k.dir, ""})
+		}
+		todo = append(todo, deps...)
+		todo = append(todo, planBlock{k.dir, "@calls"})
+	}
+	return seen
+}
+
+func (c *classifier) checkConditions(specs []spec) {
+	candidate := func(s spec) bool {
+		return s.res != nil && s.reason == "" && !s.forEachOnly && slices.Contains(levelsOf[s.cat], LevelL4)
+	}
+	if !slices.ContainsFunc(specs, candidate) {
 		return
 	}
-	w.reads[conditionRead{}] = true
-	for name := range w.inputs {
-		w.input(name)
-	}
-}
-
-func (w *conditionWalker) output(name string) {
-	if name == "" { // A splat, an index or a whole module can select any output.
-		if w.allOutputs {
-			return
-		}
-		w.allOutputs = true
-		for _, it := range w.v.items {
-			if it.kind == itemOutput {
-				w.output(it.block.Labels[0])
-			}
-		}
-		return
-	}
-	if it := w.v.items["output."+name]; it != nil {
-		if a := it.block.Body.Attributes["value"]; a != nil {
-			w.follow(a, it)
-			return
-		}
-	}
-	w.unknown()
-}
-
-func (w *conditionWalker) follow(a hclsyntax.Node, owner *item) {
-	if complete, seen := w.done[a]; seen {
-		if !complete { // a cycle
-			w.unknown()
-		}
-		return
-	}
-	w.done[a] = false
-	switch n := a.(type) {
-	case *hclsyntax.Attribute:
-		w.walk(n.Expr, owner)
-	case *hclsyntax.Body:
-		// A computed result or an indirect selection can depend on any
-		// argument of the object, including one in a nested block.
-		for _, attr := range n.Attributes {
-			w.follow(attr, owner)
-		}
-		for _, b := range n.Blocks {
-			if b.Type != "lifecycle" {
-				w.follow(b.Body, owner)
-			}
-		}
-	}
-	w.done[a] = true
-}
-
-func (w *conditionWalker) walk(e hclsyntax.Expression, owner *item) {
-	for _, tr := range e.Variables() {
-		root := tr.RootName()
-		var obj *item
-		var steps hcl.Traversal
-		switch root {
-		case "path", "terraform":
-			continue
-		case "var":
-			if name := firstAttr(tr[1:]); name != "" {
-				w.input(name)
-			} else {
-				w.unknown()
-			}
-			continue
-		case "module":
-			if firstAttr(tr[1:]) == "" {
-				w.unknown()
-				for _, child := range w.children {
-					if child != nil {
-						child.output("")
-					}
-				}
-				continue
-			}
-			addr := "module." + firstAttr(tr[1:])
-			if child := w.children[addr]; child != nil {
-				child.output(firstAttr(tr[2:]))
-			} else if w.v.items[addr] == nil {
-				w.unknown()
-			}
-			continue
-		case "count", "each":
-			// count.index itself is an ordinal, but the count expression
-			// decides whether a failing instance exists at all.
-			name := "count"
-			if root == "each" {
-				name = "for_each"
-			}
-			if owner != nil && owner.block.Body.Attributes[name] != nil {
-				w.follow(owner.block.Body.Attributes[name], owner)
-			} else {
-				w.unknown()
-			}
-			continue
-		case "local":
-			it := w.v.items["local."+firstAttr(tr[1:])]
-			if it == nil {
-				w.unknown()
-			} else {
-				w.follow(it.attr, nil)
-			}
-			continue
-		case "self":
-			obj = owner
-			steps = tr[1:]
-		case "data":
-			if len(tr) >= 3 {
-				obj = w.v.items["data."+attrName(tr[1])+"."+attrName(tr[2])]
-				steps = tr[3:]
-			}
-		default:
-			tr = facts.Unaliased(tr)
-			if len(tr) >= 2 {
-				obj = w.v.items["resource."+tr.RootName()+"."+attrName(tr[1])]
-				steps = tr[2:]
-			}
-		}
-		if obj == nil || obj.block == nil {
-			w.unknown()
+	b, h := c.sites.graphs[0], c.sites.graphs[1]
+	b.finish(c.lim)
+	h.finish(c.lim)
+	before, after := b.affected(h), h.affected(b)
+	for i, s := range specs {
+		if !candidate(s) {
 			continue
 		}
-		// An index or splat can hide which attribute is read.
-		name := firstAttr(steps)
-		if a := obj.block.Body.Attributes[name]; a != nil {
-			w.reads[conditionRead{obj.addr, name}] = true
-			w.follow(a, obj)
-		} else {
-			w.reads[conditionRead{obj.addr, ""}] = true
-			w.follow(obj.block.Body, obj)
+		k := planBlock{path.Dir(s.file), s.addr}
+		if before[k] || after[k] || b.limit != "" || h.limit != "" {
+			specs[i].reason = reasonCondition
+			specs[i].limit = cmp.Or(b.limit, h.limit)
 		}
 	}
-}
-
-func firstAttr(steps hcl.Traversal) string {
-	if len(steps) == 0 {
-		return ""
-	}
-	return attrName(steps[0])
 }
