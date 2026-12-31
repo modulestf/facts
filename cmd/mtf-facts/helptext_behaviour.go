@@ -67,11 +67,11 @@ own successful head plan.
 
 The mark is absent across the run without --repository-root, with --diff,
 or with an incomplete read-site scan, a gitlink, link, special or
-unreadable entry, .gitmodules, a .terraform/ cache, unsupported
-configuration such as overrides, JSON or OpenTofu, .hcl configuration
-other than .terraform.lock.hcl or .tflint.hcl, or .tf<word>.json other
-than .tfvars.json. All module sources must be plain registry addresses
-or resolvable local paths within the repository.
+unreadable entry, .gitmodules, a .terraform/ cache, or a filename
+containing .tf, .tofu or .hcl after its first character, ignoring case.
+The allow list is successfully parsed *.tf, *.tfvars, *.tfvars.json,
+.terraform.lock.hcl and .tflint.hcl. All module sources must be plain
+registry addresses or resolvable local paths within the repository.
 
 It never runs Terraform. Exit 0 with the report, 2 on bad input, a limit or the timeout.`
 	behaviourExample = `  mtf-facts behaviour ./head --diff files.json --json > behaviour.json

@@ -10,9 +10,8 @@ import (
 )
 
 var (
-	exampleFloorFile   = regexp.MustCompile(`^examples/[A-Za-z0-9._-]+/[^/]+\.tf$`)
-	otherTerraformJSON = regexp.MustCompile(`\.tf[[:word:]]+\.json$`)
-	localFloorSource   = regexp.MustCompile(`^\.{1,2}/[A-Za-z0-9._/-]*$`)
+	exampleFloorFile = regexp.MustCompile(`^examples/[A-Za-z0-9._-]+/[^/]+\.tf$`)
+	localFloorSource = regexp.MustCompile(`^\.{1,2}/[A-Za-z0-9._/-]*$`)
 	// A registry address fetches a package outside this tree. Admit only
 	// plain addresses and subdirectories without climbing or globbing.
 	registryFloorSource = regexp.MustCompile(
@@ -25,8 +24,11 @@ var (
 func exampleFloor(t Trigger) bool {
 	compat := t.Category == CatVersionFloor && len(t.AlsoCategories) == 0 && slices.Equal(t.Levels, []string{LevelCompat})
 	core := deref(t.Attribute) == "required_version" && deref(t.Address) == "terraform"
-	file := exampleFloorFile.MatchString(t.File) && path.Clean(t.File) == t.File && isConfigName(t.File)
+	file := exampleFloorFile.MatchString(t.File) && path.Clean(t.File) == t.File
 	if !compat || !core || !file || t.Inlined || t.HeadExpr == nil {
+		return false
+	}
+	if !isConfigName(t.File) || overrideName(path.Base(t.File)) {
 		return false
 	}
 
@@ -68,16 +70,16 @@ func collectExampleCallTargets(t *facts.Tree, lim facts.Limits, called map[strin
 	}
 	parsed := map[string]bool{}
 	for _, p := range t.Paths {
-		name, dir := path.Base(p), path.Dir(p)
+		dir := path.Dir(p)
 		e := t.Entries[p]
 		opaque := e.Kind != facts.KindFile && e.Kind != facts.KindOversize
-		hclConfig := strings.HasSuffix(name, ".hcl") && name != ".terraform.lock.hcl" && name != ".tflint.hcl"
-		jsonConfig := otherTerraformJSON.MatchString(name) && !strings.HasSuffix(name, ".tfvars.json")
+		native := isConfigName(p)
+		unreadConfig := !native && opaqueExampleConfig(path.Base(p))
 		cached := strings.Contains("/"+strings.ToLower(p), "/.terraform/")
-		if opaque || name == ".gitmodules" || hclConfig || jsonConfig || cached {
+		if opaque || unreadConfig || cached {
 			return false, nil
 		}
-		if !isConfigName(p) || parsed[dir] {
+		if !native || parsed[dir] {
 			continue
 		}
 		parsed[dir] = true
@@ -98,4 +100,25 @@ func collectExampleCallTargets(t *facts.Tree, lim facts.Limits, called map[strin
 		}
 	}
 	return true, nil
+}
+
+// opaqueExampleConfig identifies configuration-like names the caller scan
+// cannot read. Native files go through ParseDir. The remaining exceptions are
+// inputs and tool metadata that cannot declare a module call.
+func opaqueExampleConfig(name string) bool {
+	name = strings.ToLower(name)
+	if name == ".gitmodules" {
+		return true
+	}
+
+	switch {
+	case name == ".terraform.lock.hcl", name == ".tflint.hcl",
+		strings.HasSuffix(name, ".tfvars"), strings.HasSuffix(name, ".tfvars.json"):
+		return false
+	}
+	if len(name) < 2 {
+		return false
+	}
+	tail := name[1:]
+	return strings.Contains(tail, ".tf") || strings.Contains(tail, ".tofu") || strings.Contains(tail, ".hcl")
 }

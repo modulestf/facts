@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/modulestf/facts/internal/facts"
+	"github.com/modulestf/facts/internal/schematest"
 )
 
 const (
@@ -96,6 +97,64 @@ func TestExampleVersionFloor(t *testing.T) {
 			}
 			assertExampleFloor(t, r, tc.want)
 		})
+	}
+}
+
+func TestExampleVersionFloorConfigNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		file            string
+		want, wantUpper bool
+	}{
+		{file: "helper.tf", want: true},
+		{file: "input.tfvars", want: true, wantUpper: true},
+		{file: "input.tfvars.json", want: true, wantUpper: true},
+		{file: ".terraform.lock.hcl", want: true, wantUpper: true},
+		{file: ".tflint.hcl", want: true, wantUpper: true},
+		{file: "README.md", want: true, wantUpper: true},
+		{file: "override.tf"},
+		{file: "custom_override.tf"},
+		{file: ".hidden.tf"},
+		{file: "main.tf.json"},
+		{file: "main.tofu"},
+		{file: "main.tofu.json"},
+		{file: "example.tftest.hcl"},
+		{file: "example.tftest.json"},
+		{file: "example.tfmock.hcl"},
+		{file: "example.tfmock.json"},
+		{file: "example.tofutest.hcl"},
+		{file: "example.tofutest.json"},
+		{file: "example.tofumock.hcl"},
+		{file: "example.tofumock.json"},
+		{file: "main.tfcomponent.hcl"},
+		{file: "main.tfcomponent.json"},
+		{file: "main.tfstack.hcl"},
+		{file: "main.tfstack.json"},
+		{file: "main.tfdeploy.hcl"},
+		{file: "main.tfdeploy.json"},
+		{file: "terragrunt.hcl"},
+		{file: "terragrunt.hcl.json"},
+		{file: "config.hcl.backup"},
+		{file: "main.tffuture.json"},
+		{file: ".gitmodules"},
+	} {
+		for _, variant := range []struct {
+			file string
+			want bool
+		}{{tc.file, tc.want}, {strings.ToUpper(tc.file), tc.wantUpper}} {
+			t.Run(variant.file, func(t *testing.T) {
+				text := "locals {}\n"
+				if strings.HasSuffix(strings.ToLower(variant.file), ".json") {
+					text = `{"run":{"smoke":{"module":{"source":"./examples/demo"}}}}`
+				}
+				r, err := Run(floorOptions(t, map[string]string{floorFile: floorBase},
+					map[string]string{floorFile: floorHead, variant.file: text}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertExampleFloor(t, r, variant.want)
+			})
+		}
 	}
 }
 
@@ -253,6 +312,8 @@ func TestReadBehaviourRefusesInvalidExampleFloorMark(t *testing.T) {
 		{name: "not an example", file: "versions.tf", head: `">= 1.8"`},
 		{name: "not a clean path", file: "examples/../versions.tf", head: `">= 1.8"`},
 		{name: "Terraform ignores the file", file: "examples/demo/.versions.tf", head: `">= 1.8"`},
+		{name: "override file", file: "examples/demo/override.tf", head: `">= 1.8"`},
+		{name: "named override file", file: "examples/demo/custom_override.tf", head: `">= 1.8"`},
 		{name: "not a raise", file: floorFile, head: `">= 0.12"`},
 		{name: "inlined expression is not the literal source", file: floorFile, head: `">= 1.8"`, inlined: true},
 	} {
@@ -269,6 +330,48 @@ func TestReadBehaviourRefusesInvalidExampleFloorMark(t *testing.T) {
 			_, err = ReadBehaviour(writeJSON(t, "behaviour.json", string(doc)))
 			if err == nil || !strings.Contains(err.Error(), "not an example version floor") {
 				t.Fatalf("ReadBehaviour error = %v, want invalid example floor", err)
+			}
+		})
+	}
+}
+
+func TestExampleVersionFloorSchema(t *testing.T) {
+	t.Parallel()
+	schemas := schematest.Load(t, "../../schema")
+	r, err := Run(floorOptions(t, map[string]string{floorFile: floorBase}, map[string]string{floorFile: floorHead}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertExampleFloor(t, r, true)
+	for _, tc := range []struct {
+		name string
+		edit func(*Trigger)
+		want bool
+	}{
+		{name: "valid modified", want: true},
+		{name: "valid added", edit: func(tr *Trigger) {
+			tr.ChangeKind, tr.BaseExpr = KindAdded, nil
+		}, want: true},
+		{name: "removal", edit: func(tr *Trigger) { tr.ChangeKind = KindRemoved }},
+		{name: "added with a base", edit: func(tr *Trigger) { tr.ChangeKind = KindAdded }},
+		{name: "modified without a base", edit: func(tr *Trigger) { tr.BaseExpr = nil }},
+		{name: "inlined", edit: func(tr *Trigger) { tr.Inlined = true }},
+		{name: "parent directory", edit: func(tr *Trigger) { tr.File = "examples/../versions.tf" }},
+		{name: "current directory", edit: func(tr *Trigger) { tr.File = "examples/./versions.tf" }},
+		{name: "hidden file", edit: func(tr *Trigger) { tr.File = "examples/demo/.versions.tf" }},
+		{name: "override file", edit: func(tr *Trigger) { tr.File = "examples/demo/override.tf" }},
+		{name: "named override file", edit: func(tr *Trigger) { tr.File = "examples/demo/custom_override.tf" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := r.Triggers[0]
+			if tc.edit != nil {
+				tc.edit(&tr)
+			}
+			doc := *r
+			doc.Triggers = []Trigger{tr}
+			errs := schemas.Validate("behaviour.schema.json", schematest.DecodeJSON(t, mustJSON(t, doc)))
+			if ok := len(errs) == 0; ok != tc.want {
+				t.Errorf("schema acceptance = %v, want %v: %v", ok, tc.want, errs)
 			}
 		})
 	}

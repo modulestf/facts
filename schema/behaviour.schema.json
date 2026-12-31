@@ -156,13 +156,20 @@
         "allOf": [
           {"if": {"type": "object", "required": ["example_version_floor"], "properties": {"example_version_floor": true}},
            "then": {"type": "object", "properties": {
-             "file": {"type": "string", "pattern": "^examples/[A-Za-z0-9._-]+/[^/]+\\.tf$"},
+             "file": {"type": "string", "pattern": "^examples/[A-Za-z0-9._-]+/[^./][^/]*\\.tf$",
+               "not": {"type": "string", "pattern": "^examples/\\.{1,2}/|[/_]override\\.tf$"}},
+             "change_kind": {"enum": ["added", "modified"]},
+             "inlined": {"const": false},
              "category": {"const": "provider-version-floor-change"},
              "address": {"const": "terraform"},
              "attribute": {"const": "required_version"},
              "head_expr": {"type": "string"},
              "levels": {"const": ["compat"]}
-           }, "not": {"type": "object", "required": ["also_categories"], "properties": {"also_categories": true}}}},
+           },
+           "if": {"properties": {"change_kind": {"const": "added"}}},
+           "then": {"properties": {"base_expr": {"type": "null"}}},
+           "else": {"properties": {"base_expr": {"type": "string"}}},
+           "not": {"type": "object", "required": ["also_categories"], "properties": {"also_categories": true}}}},
           {"if": {"type": "object", "required": ["base_absent"], "properties": {"base_absent": {"const": true}}},
            "then": {"type": "object", "required": ["base_expr"], "properties": {"base_expr": {"const": "null"}}}},
           {"if": {"type": "object", "required": ["head_absent"], "properties": {"head_absent": {"const": true}}},
