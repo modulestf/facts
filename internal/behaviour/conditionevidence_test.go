@@ -48,6 +48,9 @@ func TestConditionEvidence(t *testing.T) {
 		{"through an indexed resource", "", "resource \"a_b\" \"d\" {\ncount = 1\nn = a_b.c.n\n}\n" + check("a_b.d[0].n"), StateUnverifiable},
 		{"through a computed result", "", "data \"a_b\" \"d\" { input = a_b.c.n }\n" + check("data.a_b.d.result"), StateUnverifiable},
 		{"through a block", "", "data \"a_b\" \"d\" {\nrule { id = a_b.c.n }\n}\n" + check("data.a_b.d.result"), StateUnverifiable},
+		{"nested provider argument", "", "resource \"a_b\" \"d\" {\n rule { provider = a_b.c }\n}\n" + check("a_b.d.result"), StateUnverifiable},
+		{"nested providers map", "", "resource \"a_b\" \"d\" {\n rule { providers = { main = a_b.c } }\n}\n" + check("a_b.d.result"), StateUnverifiable},
+		{"missing resource labels", "", "resource {}\n" + check(direct), StateUnverifiable},
 		{"other resource", "", "resource \"a_b\" \"d\" { n = var.b }\n" + check("a_b.d.n"), StateCovered},
 		{"other data source", "", "data \"a_b\" \"c\" { n = var.b }\n" + check("data.a_b.c.n"), StateCovered},
 		{"data postcondition", "", "data \"a_b\" \"d\" {\nlifecycle {\n" + condition("postcondition", direct) + "}\n}\n", StateUnverifiable},
@@ -323,6 +326,11 @@ check "ok" {
 		{"no provider configuration", "resource \"a_b\" \"d\" {\n provider = aws.x\n" + pre, StateCovered},
 		{"provider configuration", "provider \"aws\" {\n alias = \"x\"\n region = a_b.c.n\n}\nresource \"a_b\" \"d\" {\n provider = aws.x\n" + pre, StateUnverifiable},
 		{"quoted provider reference", "provider \"aws\" {\n alias = \"west\"\n region = a_b.c.n\n}\nresource \"a_b\" \"d\" {\n provider = \"aws.west\"\n" + pre, StateUnverifiable},
+		{"explicit overrides default", "provider \"aws\" { region = a_b.c.n }\nprovider \"aws\" { alias = \"west\" }\nresource \"aws_b\" \"d\" {\n provider = aws.west\n" + pre, StateCovered},
+		{"explicit ephemeral provider", "provider \"aws\" {\n alias = \"west\"\n region = a_b.c.n\n}\nephemeral \"aws_b\" \"d\" {\n provider = \"aws.west\"\n" + pre, StateUnverifiable},
+		{"long provider traversal", "resource \"a_b\" \"d\" {\n provider = aws.west.extra\n" + pre, StateUnverifiable},
+		{"numeric provider", "resource \"a_b\" \"d\" {\n provider = 1\n" + pre, StateUnverifiable},
+		{"null string provider", "resource \"a_b\" \"d\" {\n provider = true ? null : \"aws\"\n" + pre, StateUnverifiable},
 		{"missing alias", "provider \"aws\" { region = var.b }\nresource \"a_b\" \"d\" {\n provider = aws.x\n" + pre, StateUnverifiable},
 		{"other alias", "provider \"aws\" {\n alias = \"x\"\n region = a_b.c.n\n}\nprovider \"aws\" {\n alias = \"y\"\n region = var.b\n}\nresource \"a_b\" \"d\" {\n provider = aws.y\n" + pre, StateCovered},
 		{"default resource", "provider \"aws\" { region = a_b.c.n }\nresource \"aws_b\" \"d\" {\n" + pre, StateUnverifiable},
@@ -383,6 +391,45 @@ module "external" {
 	}
 }
 
+func TestConditionOpaqueCallers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, changed, caller string
+	}{
+		{"override", ".", "consumer"},
+		{"changed wrapper and example", "wrappers", "examples/demo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := path.Join(tc.changed, "main.tf")
+			tree := func(n int) map[string]string {
+				return map[string]string{
+					file:                       fmt.Sprintf("resource \"a_b\" \"c\" { n = %d }\noutput \"o\" { value = a_b.c.n }\n", n),
+					tc.caller + "/override.tf": fmt.Sprintf("locals { x = %d }\n", n),
+				}
+			}
+			r := runPair(t, tree(1), tree(2), "")
+			tr := find(t, r, file, "a_b.c", "n")
+			if !strings.Contains(str(tr.Reason), reasonCondition) {
+				t.Errorf("an override can hide a caller of the changed output: %+v", tr)
+			}
+		})
+	}
+}
+
+// A simultaneous change in a wrapper must not make an unrelated, unchanged
+// example a caller of the root.
+func TestConditionMixedChanges(t *testing.T) {
+	t.Parallel()
+	tree := func(n int) map[string]string {
+		return map[string]string{
+			"main.tf":               fmt.Sprintf("resource \"a_b\" \"c\" { n = %d }\noutput \"o\" { value = a_b.c.n }\n", n),
+			"wrappers/main.tf":      fmt.Sprintf("resource \"a_b\" \"c\" { n = %d }\n", n),
+			"examples/demo/main.tf": "module \"x\" { source = \"../../\" }\nmodule \"external\" {\n source = \"example/name/provider\"\n x = module.x.o\n}\n",
+		}
+	}
+	checkConditionEvidence(t, tree(1), tree(2), "a_b.c", "n", StateCovered)
+}
+
 // Many distinct bindings and many callers cannot multiply the graph walk.
 func TestConditionProviderBudget(t *testing.T) {
 	t.Parallel()
@@ -396,6 +443,10 @@ func TestConditionProviderBudget(t *testing.T) {
 		g.deps[planBlock{"child", "@calls"}] = append(g.deps[planBlock{"child", "@calls"}], call)
 	}
 	affected := map[planBlock]string{}
+	g.walk([]planBlock{{"child", "provider.other.west"}, {"child", "provider.other.east"}}, "", affected)
+	if _, ok := affected[unrelated]; ok {
+		t.Error("an unconfigured provider should not exhaust the caller search")
+	}
 	g.walk([]planBlock{{"child", "provider.aws.west"}, {"child", "provider.aws.east"}}, "", affected)
 	if _, ok := affected[unrelated]; !ok {
 		t.Error("exhausted provider search must refuse coverage")
