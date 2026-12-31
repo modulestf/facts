@@ -10,8 +10,9 @@ import (
 )
 
 var (
-	exampleFloorFile = regexp.MustCompile(`^examples/[A-Za-z0-9._-]+/[^/]+\.tf$`)
-	localFloorSource = regexp.MustCompile(`^\.{1,2}/[A-Za-z0-9._/-]*$`)
+	exampleFloorFile  = regexp.MustCompile(`^examples/[A-Za-z0-9._-]+/[^/]+\.tf$`)
+	exampleVarsSuffix = regexp.MustCompile(`\.tfvars\.[[:word:]]+$`)
+	localFloorSource  = regexp.MustCompile(`^\.{1,2}/[A-Za-z0-9._/-]*$`)
 	// A registry address fetches a package outside this tree. Admit only
 	// plain addresses and subdirectories without climbing or globbing.
 	registryFloorSource = regexp.MustCompile(
@@ -113,12 +114,10 @@ func opaqueExampleConfig(name string) bool {
 
 	switch {
 	case name == ".terraform.lock.hcl", name == ".tflint.hcl",
-		strings.HasSuffix(name, ".tfvars"), strings.HasSuffix(name, ".tfvars.json"):
+		strings.HasSuffix(name, ".tfvars"), exampleVarsSuffix.MatchString(name),
+		strings.HasSuffix(name, ".tfstate"), strings.HasSuffix(name, ".tfstate.backup"),
+		strings.HasSuffix(name, ".tftpl"), strings.HasSuffix(name, ".pkr.hcl"):
 		return false
 	}
-	if len(name) < 2 {
-		return false
-	}
-	tail := name[1:]
-	return strings.Contains(tail, ".tf") || strings.Contains(tail, ".tofu") || strings.Contains(tail, ".hcl")
+	return strings.Contains(name, ".tf") || strings.Contains(name, ".tofu") || strings.Contains(name, ".hcl")
 }
