@@ -11,6 +11,9 @@ import (
 	"slices"
 	"strings"
 
+	tfjson "github.com/hashicorp/terraform-json"
+	"github.com/zclconf/go-cty/cty"
+
 	"github.com/modulestf/facts/internal/facts"
 	"github.com/modulestf/facts/internal/hclnorm"
 	"github.com/modulestf/facts/internal/schema"
@@ -300,6 +303,58 @@ func (c *classifier) decompose(dir string, changes []change) []spec {
 	d := &decomposer{c: c, base: bv, head: hv}
 	d.compare()
 	return d.out
+}
+
+// A provider argument has one destination type at both revisions or none
+// we can rely on. Terraform consumes dynamic for_each directly, without
+// converting tuple elements or object values to a common type.
+type argumentShape struct {
+	typ    cty.Type
+	direct bool
+}
+
+func (c *classifier) argumentShape(ctx *resourceCtx, p []string) argumentShape {
+	if ctx.requirementChanged {
+		return argumentShape{}
+	}
+	_, f := c.schema.Lookup(schema.Query{Source: ctx.source, DataSource: ctx.mode == itemData, Type: ctx.typ, Path: p})
+	ty := argumentType(f.Attribute)
+	if ty == cty.NilType || ty.HasDynamicTypes() {
+		return argumentShape{}
+	}
+	return argumentShape{typ: ty}
+}
+
+// argumentType includes nested attributes, where even one dynamic field
+// can make a list element's type depend on its siblings.
+func argumentType(a *tfjson.SchemaAttribute) cty.Type {
+	if a == nil {
+		return cty.NilType
+	}
+	n := a.AttributeNestedType
+	if n == nil {
+		return a.AttributeType
+	}
+	fields := make(map[string]cty.Type, len(n.Attributes))
+	for name, child := range n.Attributes {
+		ty := argumentType(child)
+		if ty == cty.NilType {
+			return cty.NilType
+		}
+		fields[name] = ty
+	}
+	obj := cty.Object(fields)
+	switch n.NestingMode {
+	case tfjson.SchemaNestingModeSingle:
+		return obj
+	case tfjson.SchemaNestingModeList:
+		return cty.List(obj)
+	case tfjson.SchemaNestingModeMap:
+		return cty.Map(obj)
+	case tfjson.SchemaNestingModeSet:
+		return cty.Set(obj)
+	}
+	return cty.NilType
 }
 
 // optionalComputed reports whether a changed resource argument may be

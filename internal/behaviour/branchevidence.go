@@ -29,13 +29,13 @@ var uncoveredReasons = []string{reasonBlock, reasonNotShown, reasonBlockArg, rea
 // change is used, or "". nested is set for an argument inside a block, which the
 // plan record does not name: its own block is made, but it may be null, and
 // a removed one leaves no name.
-func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool) string {
+func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool, shape argumentShape) string {
 	switch {
 	case hx == nil && nested:
 		return reasonBlockArg
 	case hx == nil && !fixed(d.base, bx.expr),
 		hx != nil && bx == nil && !fixed(d.head, hx.expr) && !d.keeps(nil, hx),
-		hx != nil && bx != nil && !d.used(bx, hx):
+		hx != nil && bx != nil && !d.used(bx, hx, shape):
 		return reasonNotShown
 	case hx == nil:
 		return ""
@@ -48,16 +48,33 @@ func (d *decomposer) showsArg(bx, hx *exprInfo, nested bool) string {
 // showsBlock is showsArg for every change in a block a plan shows was made
 // (planShowsBlock). b is nil for a block the change adds: it is new as a
 // whole, so an argument of it that is null there is no change to a caller.
-func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string {
+func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block, ctx *resourceCtx) string {
 	side := func(b *hclsyntax.Body, name string, src []byte) *exprInfo {
 		if b == nil || b.Attributes[name] == nil {
 			return nil
 		}
 		return &exprInfo{b.Attributes[name].Expr, src}
 	}
+	// Only labels and content see the iterator. A changed for_each can
+	// change even a byte-identical read, such as var.map[rule.value].
+	// An iterator named local or var hides the module binding that fixed
+	// and keeps would otherwise consult for a changed expression.
+	var iterator string
+	var eachChanged bool
+	if b != nil && h.Type == "dynamic" {
+		bf, hf := forEachOf(b, bsrc), forEachOf(h, hsrc)
+		if bf == nil || hf == nil || len(h.Labels) != 1 {
+			return reasonNotShown
+		}
+		eachChanged = bf.key() != hf.key()
+		iterator = h.Labels[0]
+		if it := h.Body.Attributes["iterator"]; it != nil {
+			iterator = hcl.ExprAsKeyword(it.Expr)
+		}
+	}
 	unmade := false
-	var walk func(bb, hb *hclsyntax.Body, dynamic bool) string
-	walk = func(bb, hb *hclsyntax.Body, dynamic bool) string {
+	var walk func(bb, hb *hclsyntax.Body, dynamic bool, path []string) string
+	walk = func(bb, hb *hclsyntax.Body, dynamic bool, path []string) string {
 		if bb != nil {
 			for _, name := range sortedAttrNames(bb) {
 				if hb.Attributes[name] == nil {
@@ -67,7 +84,13 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 		}
 		for _, name := range sortedAttrNames(hb) {
 			bx, hx := side(bb, name, bsrc), side(hb, name, hsrc)
-			if bx != nil && bx.key() == hx.key() {
+			same := bx != nil && bx.key() == hx.key()
+			shadows := !same && (iterator == "local" || iterator == "var")
+			if (!dynamic || name == "labels") && (eachChanged || shadows) &&
+				(readsIterator(bx, iterator) || readsIterator(hx, iterator)) {
+				return reasonNotShown
+			}
+			if same {
 				continue
 			}
 			// No caller of the base has a block that the defaults of added
@@ -79,7 +102,18 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 			if bb == nil && dynamic && name == "for_each" && !fixed(d.head, hx.expr) {
 				return reasonNotShown // a null default is no missing argument here: it fails the plan
 			}
-			if why := d.showsArg(bx, hx, bb != nil && (!dynamic || name != "for_each")); why != "" {
+			// Terraform consumes the dynamic block's for_each and labels
+			// directly. Its content can be converted by the provider schema.
+			var shape argumentShape
+			switch {
+			case dynamic && name == "for_each":
+				shape.direct = true
+			case dynamic && name == "labels":
+				shape.typ = cty.List(cty.String)
+			case !dynamic:
+				shape = d.c.argumentShape(ctx, append(path, name))
+			}
+			if why := d.showsArg(bx, hx, bb != nil && (!dynamic || name != "for_each"), shape); why != "" {
 				return why
 			}
 		}
@@ -94,7 +128,11 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 				}
 				in = bb.Blocks[i].Body
 			}
-			if why := walk(in, nb.Body, false); why != "" {
+			next := path
+			if !dynamic { // content is not a level in the schema
+				next = append(path, nb.Type)
+			}
+			if why := walk(in, nb.Body, false, next); why != "" {
 				return why
 			}
 		}
@@ -103,7 +141,13 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block) string
 	if b == nil && h.Type == "dynamic" && h.Body.Attributes["for_each"] != nil {
 		unmade = d.emptyByDefault(h.Body.Attributes["for_each"].Expr)
 	}
-	return walk(bodyOf(b), h.Body, h.Type == "dynamic")
+	return walk(bodyOf(b), h.Body, h.Type == "dynamic", []string{strings.TrimPrefix(groupKey(h), "dynamic.")})
+}
+
+func readsIterator(x *exprInfo, name string) bool {
+	return x != nil && slices.ContainsFunc(x.expr.Variables(), func(tr hcl.Traversal) bool {
+		return tr.RootName() == name
+	})
 }
 
 // showsWhole returns why the planned address of a resource, data source or
@@ -214,41 +258,77 @@ func madeSide(c *hclsyntax.ConditionalExpr) hclsyntax.Expression {
 	return nil
 }
 
-// used reports a change of an expression that every caller of the base gets
-// alike, and that is in the value: every node from the root of each side to
-// each changed part is on the list of parts, and each changed part is fixed at
-// both revisions, or keeps the value a caller of the base has. A part that
-// reads an input is neither: an example can set the input to what the other
-// side gives, and then plans the same. Two sides of one form are compared
-// part by part; text is compared by its bytes, since a comment sign in a
-// template is text.
-func (d *decomposer) used(b, h *exprInfo) bool {
+// used compares individual parts only when conversion keeps them separate.
+// Otherwise the entire change must be fixed for callers of the base.
+func (d *decomposer) used(b, h *exprInfo, shape argumentShape) bool {
+	if fixed(d.base, b.expr) && fixed(d.head, h.expr) || d.keeps(b, h) {
+		return true
+	}
 	bp, okB := parts(b.expr)
 	hp, okH := parts(h.expr)
 	if !okB || !okH || !sameForm(b.expr, h.expr) {
-		return fixed(d.base, b.expr) && fixed(d.head, h.expr) || d.keeps(b, h)
+		return false
 	}
-	// The bytes of a template's text can be those of an interpolation.
+	// Indented heredocs can give identical source slices different values
+	// when the least-indented line changes elsewhere in the template.
 	same := func(x, y hclsyntax.Expression) bool {
+		if a, ok := unwrap(x).(*hclsyntax.LiteralValueExpr); ok {
+			b, ok := unwrap(y).(*hclsyntax.LiteralValueExpr)
+			return ok && a.Val.RawEquals(b.Val)
+		}
 		return sameForm(x, y) && bytes.Equal(x.Range().SliceBytes(b.src), y.Range().SliceBytes(h.src))
 	}
-	isFixed := func(v *view) func(hclsyntax.Expression) bool {
-		return func(e hclsyntax.Expression) bool { return fixed(v, e) }
+	compare := func(x, y hclsyntax.Expression, ty cty.Type) bool {
+		return d.used(&exprInfo{x, b.src}, &exprInfo{y, h.src}, argumentShape{typ: ty})
 	}
-	if _, object := unwrap(b.expr).(*hclsyntax.ObjectConsExpr); object {
-		// By key: a value under another key is another part.
+	ty := shape.typ
+	var elem cty.Type
+	switch unwrap(b.expr).(type) {
+	case *hclsyntax.ObjectConsExpr:
+		if !shape.direct && !ty.IsMapType() && !ty.IsObjectType() {
+			return false
+		}
 		bv, hv := byKey(bp), byKey(hp)
 		for k, x := range bv {
-			if y := hv[k]; y == nil && !fixed(d.base, x) || y != nil && !same(x, y) && !d.used(&exprInfo{x, b.src}, &exprInfo{y, h.src}) {
+			y := hv[k]
+			if y != nil && same(x, y) {
+				continue
+			}
+			switch {
+			case ty.IsObjectType():
+				if !ty.HasAttribute(k) {
+					return false // conversion discards extra keys
+				}
+				elem = ty.AttributeType(k)
+			case ty.IsMapType():
+				elem = ty.ElementType()
+			}
+			if y == nil && !fixed(d.base, x) || y != nil && !compare(x, y, elem) {
 				return false
 			}
 		}
 		for k, y := range hv {
-			if bv[k] == nil && !fixed(d.head, y) {
+			if bv[k] == nil && (ty.IsObjectType() && !ty.HasAttribute(k) || !fixed(d.head, y)) {
 				return false
 			}
 		}
 		return true
+	case *hclsyntax.TupleConsExpr:
+		// A set can merge an element with a caller's input.
+		if ty.IsListType() || ty.IsSetType() && len(bp) == 1 && len(hp) == 1 {
+			elem = ty.ElementType()
+		} else if !shape.direct {
+			return false
+		}
+	case *hclsyntax.TemplateWrapExpr:
+		// A single interpolation returns the wrapped value unchanged.
+		return compare(bp[0], hp[0], ty)
+	case *hclsyntax.TemplateExpr:
+		if !ty.Equals(cty.String) {
+			return false
+		}
+	default:
+		return false
 	}
 	for len(bp) > 0 && len(hp) > 0 && same(bp[0], hp[0]) {
 		bp, hp = bp[1:], hp[1:]
@@ -256,11 +336,16 @@ func (d *decomposer) used(b, h *exprInfo) bool {
 	for len(bp) > 0 && len(hp) > 0 && same(bp[len(bp)-1], hp[len(hp)-1]) {
 		bp, hp = bp[:len(bp)-1], hp[:len(hp)-1]
 	}
+	// Moving text across an interpolation can plan the same for one input.
+	if _, template := unwrap(b.expr).(*hclsyntax.TemplateExpr); template && max(len(bp), len(hp)) > 1 {
+		return false
+	}
 	if len(bp) != len(hp) {
-		return all(bp, isFixed(d.base)) && all(hp, isFixed(d.head))
+		return all(bp, func(e hclsyntax.Expression) bool { return fixed(d.base, e) }) &&
+			all(hp, func(e hclsyntax.Expression) bool { return fixed(d.head, e) })
 	}
 	for i := range bp {
-		if !same(bp[i], hp[i]) && !d.used(&exprInfo{bp[i], b.src}, &exprInfo{hp[i], h.src}) {
+		if !same(bp[i], hp[i]) && !compare(bp[i], hp[i], elem) {
 			return false
 		}
 	}

@@ -9,6 +9,10 @@ import (
 
 const evidenceVars = "variable \"a\" {\n  type = any\n}\nvariable \"b\" {\n  type = any\n}\nvariable \"old\" {\n  default = null\n}\n"
 
+// Only "fa" completes the first template to false. Only "f" completes the second.
+const boolBefore = `"${var.a}lse"`
+const boolAfter = `"${var.a}alse"` //nolint:misspell // Intentional suffix of "false".
+
 // addedVars are the variables the head of evidence adds.
 const addedVars = `
 variable "unset" { default = null }
@@ -45,7 +49,7 @@ variable "required" {}
 // module call, and module.x under it.
 const evidenceCoverage = `{"class":"complete","examples":[{"dir":"examples/a","head":"planned","base":null,
   "addresses":["module.m.a_b.c","module.m.data.a_b.c","module.m.module.x.a_b.d"],
-  "attributes":{"module.m.a_b.c":["n","rule"]},"module_calls":{"m":"."}}]}`
+  "attributes":{"module.m.a_b.c":["n","rule","local"]},"module_calls":{"m":"."}}]}`
 
 // evidenceState runs one change of main.tf and returns the L4 trigger at
 // attr, "" for the block as a whole, and whether the plan covers it: other
@@ -93,7 +97,7 @@ func TestBranchEvidence(t *testing.T) {
 		{"a branch added beside an unchanged one", `merge(var.a, try(var.b, {}))`, `merge(var.a, try(var.a, {}), try(var.b, {}))`, reasonNotShown},
 		{"a second part of an unchanged call with a branch in it", `upper(try(var.a, "x"))`, `upper(try(var.a, "y"))`, reasonNotShown},
 		{"another function around a branch", `upper(try(var.a, "x"))`, `format("%s", try(var.a, "x"))`, reasonNotShown},
-		{"beside an unchanged branch in a template", `"${try(var.a, "x")}-a"`, `"${try(var.a, "x")}-b"`, ""},
+		{"beside an unchanged branch in a template", `"${try(var.a, "x")}-a"`, `"${try(var.a, "x")}-b"`, reasonNotShown},
 		{"a directive in a template", `"a%{if var.a}b%{endif}"`, `"a%{if var.a}c%{endif}"`, reasonNotShown},
 		{"a for expression", `[var.a]`, `[for x in var.a : x.id]`, reasonNotShown},
 		{"a splat", `[var.a]`, `var.a[*].id`, reasonNotShown},
@@ -128,7 +132,7 @@ func TestBranchEvidence(t *testing.T) {
 		{"an interpolation made text", `"${var.a}${try(var.b.x, 1)}"`, `"${var.a}try(var.b.x, 1)"`, reasonNotShown},
 		{"a reference made an interpolation", `"${var.a}var.b"`, `"${var.a}${var.b}"`, reasonNotShown},
 		{"text beside a directive", `"p%{ if var.a }x%{ endif }"`, `"q%{ if var.a }x%{ endif }"`, reasonNotShown},
-		{"comment text in a template", `"${var.a}#old"`, `"${var.a}#new"`, ""},
+		{"comment text in a template", `"${var.a}#old"`, `"${var.a}#new"`, reasonNotShown},
 		{"a call in a template", `"${upper(var.a)}-x"`, `"${upper(var.b)}-x"`, reasonNotShown},
 		{"a template of one part", `"${var.a}"`, `"${var.b}"`, reasonNotShown},
 		{"an unchanged branch laid out anew", `[try(var.a, 1), 1]`, `[try(var.a,  1), 2]`, reasonNotShown},
@@ -200,15 +204,28 @@ func TestBranchEvidence(t *testing.T) {
 		{"another constant", `"a"`, `"b"`, ""},
 		{"another constant in parentheses", `("a")`, `("b")`, ""},
 		{"a constant behind locals", `"b"`, `local.also`, ""},
-		{"a constant element beside an input", `[var.a, 1]`, `[var.a, 2]`, ""},
-		{"a constant element added beside an input", `[var.a]`, `[var.a, "x"]`, ""},
-		{"a constant element removed beside an input", `["x", var.a]`, `[var.a]`, ""},
-		{"constants in a list in a list", `[[1], var.a]`, `[[2], var.a]`, ""},
-		{"a constant in an object in an object", `{ a = { b = 1 }, c = var.a }`, `{ a = { b = 2 }, c = var.a }`, ""},
-		{"a constant key added", `{ x = var.a }`, `{ w = 1, x = var.a }`, ""},
-		{"a constant key removed", `{ w = 1, x = var.a }`, `{ x = var.a }`, ""},
-		{"the keys in another order beside a change", `{ w = 1, x = var.a }`, `{ x = var.a, w = 2 }`, ""},
-		{"text beside an input", `"${var.a}-x"`, `"${var.a}-y"`, ""},
+		{"a constant element beside an input", `[var.a, 1]`, `[var.a, 2]`, reasonNotShown},
+		{"a constant element added beside an input", `[var.a]`, `[var.a, "x"]`, reasonNotShown},
+		{"a constant element removed beside an input", `["x", var.a]`, `[var.a]`, reasonNotShown},
+		{"constants in a list in a list", `[[1], var.a]`, `[[2], var.a]`, reasonNotShown},
+		{"a constant in an object in an object", `{ a = { b = 1 }, c = var.a }`, `{ a = { b = 2 }, c = var.a }`, reasonNotShown},
+		{"a constant key added", `{ x = var.a }`, `{ w = 1, x = var.a }`, reasonNotShown},
+		{"a constant key removed", `{ w = 1, x = var.a }`, `{ x = var.a }`, reasonNotShown},
+		{"the keys in another order beside a change", `{ w = 1, x = var.a }`, `{ x = var.a, w = 2 }`, reasonNotShown},
+		{"text beside an input", `"${var.a}-x"`, `"${var.a}-y"`, reasonNotShown},
+		{"text moves across an input", `"/aws/${var.a}/logs"`, `"/${var.a}/aws/logs"`, reasonNotShown},
+		{"text moves inside a singleton", `["/aws/${var.a}/logs"]`, `["/${var.a}/aws/logs"]`, reasonNotShown},
+		{"two changed parts with a constant", `"/aws/${local.word}/logs"`, `"/${local.word}/aws/logs"`, ""},
+		{"only the old template is constant", `"/aws/aws/logs"`, `"/${var.a}/aws/logs"`, reasonNotShown},
+		{"unified object without schema", `{a=var.a,b="1"}`, `{a=var.a,b=1}`, reasonNotShown},
+		{"bool without schema", boolBefore, boolAfter, reasonNotShown},
+		{"single element without schema", `["${var.a}-x"]`, `["${var.a}-y"]`, reasonNotShown},
+		{"implicit number without schema", `"${var.a}0"`, `"${var.a}00"`, reasonNotShown},
+		{"numeric interpolation", `"${var.a}${0}"`, `"${var.a}${0}0"`, reasonNotShown},
+		{"numeric text in a singleton", `["${var.a}0"]`, `["${var.a}00"]`, reasonNotShown},
+		{"common text around a move", `"p${var.b}/aws/${var.a}/logs${var.b}q"`, `"p${var.b}/${var.a}/aws/logs${var.b}q"`, reasonNotShown},
+		{"explicit number", `tonumber("${var.a}0")`, `tonumber("${var.a}00")`, reasonNotShown},
+		{"function around a template", `upper("${var.a}-x")`, `upper("${var.a}-y")`, reasonNotShown},
 		{"a removed constant", `"a"`, ``, ""},
 		{"an added constant", ``, `"a"`, ""},
 		// No caller of the base sets a variable the change adds.
@@ -217,7 +234,7 @@ func TestBranchEvidence(t *testing.T) {
 		{"an added variable, null by default", ``, `var.unset`, ""},
 		{"an added variable that keeps the constant", `"a"`, `var.word`, ""},
 		{"an added variable that keeps the constant, behind locals", `local.also`, `local.fresh`, ""},
-		{"an added variable that keeps the constant, in an object", `{ x = "a", y = var.a }`, `{ x = var.word, y = var.a }`, ""},
+		{"an added variable that keeps the constant, in an object", `{ x = "a", y = var.a }`, `{ x = var.word, y = var.a }`, reasonNotShown},
 		{"an added variable that keeps a number", `1`, `var.one`, ""},
 		{"an added variable with another default", `"STANDARD"`, `var.word`, reasonNotShown},
 		{"an added variable with a default for no argument", ``, `var.word`, reasonNotShown},
@@ -265,6 +282,113 @@ func TestBranchEvidence(t *testing.T) {
 	})
 }
 
+// A set can fold the new element into one the example already passes.
+// A list must keep both. The distinction applies inside blocks too.
+func TestCollectionEvidence(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, kind, before, after, want string }{
+		{"set addition", "set", `[var.a]`, `[var.a, "api.example.com"]`, StateUnverifiable},
+		{"set removal", "set", `["x", var.a]`, `[var.a]`, StateUnverifiable},
+		{"set replacement", "set", `[var.a, var.b, "x"]`, `[var.a, var.b, "y"]`, StateUnverifiable},
+		{"constant set", "set", `["x"]`, `["x", "y"]`, StateCovered},
+		{"singleton set", "set", `["${var.a}-x"]`, `["${var.a}-y"]`, StateCovered},
+		{"singleton can still hide a change", "set", `["/aws/${var.a}/logs"]`, `["/${var.a}/aws/logs"]`, StateUnverifiable},
+		{"list addition", "list", `[var.a]`, `[var.a, "api.example.com"]`, StateCovered},
+		{"list replacement", "list", `[var.a, "x"]`, `[var.a, "y"]`, StateCovered},
+		{"list with an unchanged middle", "list", `["x", var.a, "y"]`, `["a", var.a, "b"]`, StateCovered},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			attr := fmt.Sprintf(`{"n":{"type":["%s","string"],"optional":true}}`, c.kind)
+			inner := `{"inner":{"nesting_mode":"list","block":{"attributes":` + strings.Replace(attr, `"n"`, `"hosts"`, 1) + `}}}`
+			sch := writeJSON(t, "schema.json", `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/a":{
+				"resource_schemas":{"a_b":{"version":0,"block":{"attributes":`+attr+`,
+				"block_types":{"rule":{"nesting_mode":"list","block":{"attributes":`+attr+`,"block_types":`+inner+`}}}}}}}}}`)
+			for name, form := range map[string]string{
+				"n":            "n = %s",
+				"rule.n":       "rule { n = %s }",
+				"dynamic.rule": "dynamic \"rule\" {\n    for_each = [1]\n    content {\n      inner { hosts = %s }\n    }\n  }",
+			} {
+				tree := func(expr string) map[string]string {
+					return map[string]string{"main.tf": evidenceVars + "resource \"a_b\" \"c\" {\n  " + fmt.Sprintf(form, expr) + "\n}\n"}
+				}
+				r := runPair(t, tree(c.before), tree(c.after), sch)
+				ev := evalWith(t, r, ladder(t, "", evidenceCoverage))
+				tr := find(t, r, "main.tf", "a_b.c", name)
+				if got := stateByID(ev, tr.ID); got.State != c.want {
+					t.Errorf("%s: got %s (%s), want %s", name, got.State, got.Reason, c.want)
+				}
+				if c.kind == "list" {
+					head := tree(c.after)
+					head["versions.tf"] = "terraform {\n  required_providers {\n    a = { source = \"hashicorp/a\", version = \"1.0.0\" }\n  }\n}\n"
+					r = runPair(t, tree(c.before), head, sch)
+					if got := find(t, r, "main.tf", "a_b.c", name); deref(got.Reason) != reasonNotShown {
+						t.Errorf("%s: trusted a list after the provider requirement changed", name)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A caller can change which type Terraform chooses for a sibling literal.
+// With "hi", a string "1" and a number 1 unify to the same string. With
+// 2 they need not. Adding a string beside [1] can even fail conversion.
+func TestArgumentConversionEvidence(t *testing.T) {
+	t.Parallel()
+	const fields = `,"attributes":{"id":{"type":"string","optional":true}}}`
+	for _, c := range []struct{ name, attr, base, head, want string }{
+		{"dynamic map", `"type":["map","dynamic"]`, `{a=var.a,b="1"}`, `{a=var.a,b=1}`, StateUnverifiable},
+		{"dynamic map addition", `"type":["map","dynamic"]`, `{a=var.a}`, `{a=var.a,b="x"}`, StateUnverifiable},
+		{"dynamic list", `"type":["list","dynamic"]`, `[var.a,"1"]`, `[var.a,1]`, StateUnverifiable},
+		{"dynamic field in list", `"type":["list",["object",{"x":"dynamic"}]]`, `[{x=var.a},{x="1"}]`, `[{x=var.a},{x=1}]`, StateUnverifiable},
+		{"dynamic nested list", `"nested_type":{"nesting_mode":"list","attributes":{"id":{"type":"dynamic","optional":true}}}`, `[{id=var.a}]`, `[{id=var.a},{id="x"}]`, StateUnverifiable},
+		{"dynamic fixed", `"type":["list","dynamic"]`, `["x"]`, `["y"]`, StateCovered},
+		{"map addition", `"type":["map","string"]`, `{a=var.a}`, `{a=var.a,b="x"}`, StateCovered},
+		{"map removal", `"type":["map","string"]`, `{a=var.a,b="x"}`, `{a=var.a}`, StateCovered},
+		{"object", `"type":["object",{"a":"string","b":"number"}]`, `{a=var.a,b=1}`, `{b=2,a=var.a}`, StateCovered},
+		{"discarded object field", `"type":["object",{"a":"string"}]`, `{a=var.a}`, `{a=var.a,b="x"}`, StateUnverifiable},
+		{"nested string", `"type":["list",["object",{"x":"string"}]]`, `[{x="${var.a}0"}]`, `[{x="${var.a}00"}]`, StateCovered},
+		{"nested bool", `"type":["map","bool"]`, `{x=` + boolBefore + `}`, `{x=` + boolAfter + `}`, StateUnverifiable},
+		{"bool", `"type":"bool"`, boolBefore, boolAfter, StateUnverifiable},
+		{"string beside a call", `"type":"string"`, `"${try(var.a, "x")}-a"`, `"${try(var.a, "x")}-b"`, StateCovered},
+		{"comment text", `"type":"string"`, `"${var.a}#old"`, `"${var.a}#new"`, StateCovered},
+		{"removed extra field", `"type":["object",{"a":"string"}]`, `{a=var.a,b="x"}`, `{a=var.a}`, StateUnverifiable},
+		{"map with input added", `"type":["map","string"]`, `{a=var.a}`, `{a=var.a,b=var.b}`, StateUnverifiable},
+		{"map with input removed", `"type":["map","string"]`, `{a=var.a,b=var.b}`, `{a=var.a}`, StateUnverifiable},
+		{"list with input added", `"type":["list","string"]`, `[var.a]`, `[var.a,var.b]`, StateUnverifiable},
+		{"list with input removed", `"type":["list","string"]`, `[var.a,var.b]`, `[var.a]`, StateUnverifiable},
+		{"wrapped list", `"type":["list","string"]`, `"${[var.a]}"`, `"${[var.a, "x"]}"`, StateCovered},
+		{"set with dynamic element", `"type":["set","dynamic"]`, `["${var.a}x"]`, `["${var.a}y"]`, StateUnverifiable},
+		{"typed set of numbers", `"type":["set","number"]`, `["${var.a}0"]`, `["${var.a}00"]`, StateUnverifiable},
+		{"map of strings", `"type":["map","string"]`, `{x="${var.a}0"}`, `{x="${var.a}00"}`, StateCovered},
+		{"nested single", `"nested_type":{"nesting_mode":"single"` + fields, `{id="${var.a}0"}`, `{id="${var.a}00"}`, StateCovered},
+		{"nested map", `"nested_type":{"nesting_mode":"map"` + fields, `{key={id=var.a}}`, `{key={id=var.a},other={id="a"}}`, StateCovered},
+		{"list of sets", `"type":["list",["set","string"]]`, `[[var.a]]`, `[[var.a, "x"]]`, StateUnverifiable},
+		{"object with a set", `"type":["object",{"a":["set","string"]}]`, `{a = [var.a]}`, `{a = [var.a, "x"]}`, StateUnverifiable},
+		{"nested list", `"nested_type":{"nesting_mode":"list"` + fields, `[{id=var.a}]`, `[{id=var.a}, {id="x"}]`, StateCovered},
+		{"nested set", `"nested_type":{"nesting_mode":"set"` + fields, `[{id=var.a}]`, `[{id=var.a}, {id="x"}]`, StateUnverifiable},
+		{"number", `"type":"number"`, `"${var.a}0"`, `"${var.a}00"`, StateUnverifiable},
+		// Deindenting the last line moves a space across the interpolation.
+		// Both prefixes span the same bytes. Only an empty input hides the move.
+		{"indented heredoc", `"type":"string"`, "<<-EOF\n\n    ${var.a} \n    end\n  EOF\n", "<<-EOF\n\n    ${var.a}\n   end\n  EOF\n", StateUnverifiable},
+		{"string with moved text", `"type":"string"`, `"/aws/${var.a}/logs"`, `"/${var.a}/aws/logs"`, StateUnverifiable},
+		{"string", `"type":"string"`, `"${var.a}0"`, `"${var.a}00"`, StateCovered},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sch := writeJSON(t, "schema.json", `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/a":{
+				"resource_schemas":{"a_b":{"version":0,"block":{"attributes":{"n":{"optional":true,`+c.attr+`}}}}}}}}`)
+			tree := func(expr string) map[string]string {
+				return map[string]string{"main.tf": evidenceVars + "resource \"a_b\" \"c\" {\n n = " + expr + "\n}\n"}
+			}
+			r := runPair(t, tree(c.base), tree(c.head), sch)
+			tr := find(t, r, "main.tf", "a_b.c", "n")
+			if got := stateByID(evalWith(t, r, ladder(t, "", evidenceCoverage)), tr.ID); got.State != c.want {
+				t.Errorf("got %s (%s), want %s", got.State, got.Reason, c.want)
+			}
+		})
+	}
+}
+
 // TestBlockArgumentEvidence: the name of a planned block shows neither that
 // an argument of it had a value nor that one is gone.
 func TestBlockArgumentEvidence(t *testing.T) {
@@ -274,17 +398,29 @@ func TestBlockArgumentEvidence(t *testing.T) {
 		return "  dynamic \"rule\" {\n    for_each = " + each + "\n    content {\n      k = 1\n" + body + "    }\n  }\n"
 	}
 	arg := func(e string) string { return "      x = " + e + "\n" }
+	nested := func(body string) string { return "      in {\n" + body + "      }\n" }
+	labelled := func(each, k string) string {
+		return "  dynamic \"rule\" {\n    for_each = " + each + "\n    labels = [var.b[rule.value]]\n    content { k = " + k + " }\n  }\n"
+	}
 	inner := "      dynamic \"in\" {\n        for_each = var.b\n        content {}\n      }\n"
 	cases := []struct{ name, base, head, attr, reason string }{
 		{"static, may be null", static(""), static(arg("var.unset")), "rule.x", reasonBlockArg},
 		{"static, never null", static(""), static(arg(`"b"`)), "rule.x", ""},
 		{"static, null", static(arg("1")), static(arg("null")), "rule.x", reasonBlockArg},
 		{"static, removed", static(arg("1")), static(""), "rule.x", reasonBlockArg},
+		{"nested, null", static(nested(arg("1"))), static(nested(arg("null"))), "rule.in.x", reasonBlockArg},
+		{"nested, removed", static(nested(arg("1"))), static(nested("")), "rule.in.x", reasonBlockArg},
+		{"nested, input", static(nested(arg("1"))), static(nested(arg("var.old"))), "rule.in.x", reasonNotShown},
 		{"static, a branch", static(arg("[1]")), static(arg("[try(var.a, 1)]")), "rule.x", reasonNotShown},
 		{"dynamic, may be null", dyn("var.a", ""), dyn("var.a", arg("var.unset")), "dynamic.rule", reasonBlockArg},
 		{"dynamic, reads the element", dyn("var.a", ""), dyn("var.a", arg("rule.value.x")), "dynamic.rule", reasonNotShown},
 		{"dynamic, never null", dyn("var.a", arg("1")), dyn("var.a", arg("2")), "dynamic.rule", ""},
 		{"dynamic, removed", dyn("var.a", arg("1")), dyn("var.a", ""), "dynamic.rule", reasonBlockArg},
+		{"dynamic, null", dyn("var.a", arg("1")), dyn("var.a", arg("null")), "dynamic.rule", reasonBlockArg},
+		{"for_each in content is an argument", dyn("var.a", "      for_each = 1\n"), dyn("var.a", "      for_each = null\n"), "dynamic.rule", reasonBlockArg},
+		{"dynamic, nested null", dyn("var.a", nested(arg("1"))), dyn("var.a", nested(arg("null"))), "dynamic.rule", reasonBlockArg},
+		{"dynamic, nested removed", dyn("var.a", nested(arg("1"))), dyn("var.a", nested("")), "dynamic.rule", reasonBlockArg},
+		{"dynamic, conditional, null", dyn("var.a ? [1] : []", arg("1")), dyn("var.a ? [1] : []", arg("null")), "dynamic.rule", reasonBlockArg},
 		{"dynamic, a branch", dyn("var.a", arg("[1]")), dyn("var.a", arg("[try(rule.value.x, 1)]")), "dynamic.rule", reasonNotShown},
 		{"dynamic, a branch in a static block of the content", dyn("var.a", "      in {\n        x = [1]\n      }\n"),
 			dyn("var.a", "      in {\n        x = [try(rule.value.x, 1)]\n      }\n"), "dynamic.rule", reasonNotShown},
@@ -303,6 +439,12 @@ func TestBlockArgumentEvidence(t *testing.T) {
 		{"dynamic, a static block of the content in place of another", dyn("var.a", "      in {\n      }\n"), dyn("var.a", "      out {\n      }\n"), "dynamic.rule", reasonBlock},
 		{"for_each and content", dyn("var.a", arg("1")), dyn("var.b", arg("2")), "dynamic.rule", reasonNotShown},
 		{"for_each and content, constants", dyn("[1]", arg("1")), dyn("[1, 2]", arg("2")), "dynamic.rule", ""},
+		{"for_each changes the label", labelled("[1]", "1"), labelled("[2]", "2"), "dynamic.rule", reasonNotShown},
+		{"labels become null", strings.Replace(labelled("[1]", "1"), "[var.b[rule.value]]", `["x"]`, 1),
+			strings.Replace(labelled("[1]", "1"), "[var.b[rule.value]]", "null", 1), "dynamic.rule", reasonBlockArg},
+		{"for_each missing at base", "  dynamic \"rule\" {\n    content {}\n  }\n", dyn("[1]", ""), "dynamic.rule", reasonNotShown},
+		{"for_each missing at head", dyn("[1]", ""), "  dynamic \"rule\" {\n    content {}\n  }\n", "dynamic.rule", reasonNotShown},
+		{"missing iterator label", "  dynamic \"a\" \"b\" { for_each = [1] }\n", "  dynamic { for_each = [1] }\n", "dynamic", reasonNotShown},
 		{"for_each beside an unchanged branch, and content", dyn("[try(var.a, 1), 1]", arg("1")), dyn("[try(var.a, 1), 2]", arg("2")), "dynamic.rule", ""},
 		{"for_each through a function", dyn("var.a", arg("1")), dyn("toset(var.a)", arg("2")), "dynamic.rule", reasonNotShown},
 		{"added, off by default", "", dyn("var.off ? [var.b] : []", arg("rule.value.x")), "dynamic.rule", ""},
@@ -339,6 +481,49 @@ func TestBlockArgumentEvidence(t *testing.T) {
 			t.Parallel()
 			body := func(b string) string { return "resource \"a_b\" \"c\" {\n" + b + "}\n" }
 			tr, ok, why := evidence(t, body(c.base), body(c.head), c.attr)
+			checkEvidence(t, tr, ok, why, c.reason)
+		})
+	}
+}
+
+// TestIteratorEvidence: an example with a single "a" element can plan the
+// same while another caller passes "b". The iterator can hide a module local
+// or variable, or select another value in otherwise unchanged content.
+func TestIteratorEvidence(t *testing.T) {
+	t.Parallel()
+	block := func(label, iterator, each, body string) string {
+		if iterator != "" {
+			iterator = "    iterator = " + iterator + "\n"
+		}
+		return "locals { value = \"a\" }\nlocals { items = [1] }\nresource \"a_b\" \"c\" {\n  dynamic \"" + label + "\" {\n" +
+			iterator + "    for_each = " + each + "\n    content {\n" + body + "    }\n  }\n}\n"
+	}
+	const (
+		literal = "      x = [\"a\"]\n"
+		local   = "      x = [local.value]\n"
+		lookup  = "      in {\n        x = var.b[rule.value]\n      }\n"
+	)
+	for _, c := range []struct{ name, label, iterator, before, after, base, head, reason string }{
+		{"local at base", "rule", "local", "var.a", "var.a", local, literal, reasonNotShown},
+		{"local at head", "rule", "local", "var.a", "var.a", literal, local, reasonNotShown},
+		{"added read", "rule", "local", "var.a", "var.a", "", local, reasonNotShown},
+		{"implicit local", "local", "", "var.a", "var.a", literal, local, reasonNotShown},
+		{"variable default", "rule", "var", "var.a", "var.a", "      x = { v = \"a\" }\n", "      x = { v = var.value }\n", reasonNotShown},
+		{"changed element", "rule", "", `["a"]`, `["b"]`, lookup + "      k = 1\n", lookup + "      k = 1.0\n", reasonNotShown},
+		{"same element", "rule", "", "var.a", "var.a", lookup + "      k = 1\n", lookup + "      k = 2\n", ""},
+		{"same shadowed read", "rule", "local", "var.a", "var.a", local + "      k = 1\n", local + "      k = 2\n", ""},
+		{"literal beside iterator", "rule", "", "var.a", "var.a", "      x = { v = rule.value, k = 1 }\n", "      x = { v = rule.value, k = 2 }\n", reasonNotShown},
+		{"iterator outside its scope", "rule", "var", "[var.a, 1]", "[var.a, 2]", literal, "      x = [\"b\"]\n", ""},
+		{"module local", "rule", "item", "var.a", "var.a", literal, local, ""},
+		{"fixed for_each behind a local", "rule", "", "[2]", "local.items", literal, "      x = [\"b\"]\n", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before := block(c.label, c.iterator, c.before, c.base)
+			after := block(c.label, c.iterator, c.after, c.head)
+			if c.iterator == "var" {
+				after += "variable \"value\" { default = \"a\" }\n"
+			}
+			tr, ok, why := evidence(t, before, after, "dynamic."+c.label)
 			checkEvidence(t, tr, ok, why, c.reason)
 		})
 	}
