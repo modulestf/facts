@@ -562,6 +562,7 @@ type resourceCtx struct {
 	// entry, or its local name, differs between the revisions: the one
 	// schema given cannot stand for both.
 	requirementChanged bool
+	mayMerge           bool // a set can merge this block or one above it with a sibling
 }
 
 // requirement is the required_providers entry of a provider local name in a
@@ -737,6 +738,9 @@ func (d *decomposer) body(bi, hi *item, bb, hb *hclsyntax.Body, prefix []string,
 		}
 		if ctx != nil && !forced && slices.Contains(levelsOf[cat], LevelL4) {
 			s.reason = d.showsArg(bx, hx, len(prefix) > 0, d.c.argumentShape(ctx, p))
+			if ctx.mayMerge && s.reason == "" {
+				s.reason = reasonSiblings
+			}
 			if blocks && s.reason == "" {
 				// The planned name can be that of the block.
 				s.reason = reasonBlock
@@ -897,8 +901,11 @@ func (d *decomposer) blocks(bi, hi *item, bb, hb *hclsyntax.Body, prefix []strin
 			s.cat = CatLocalsOutputs
 			d.add(s)
 		case first.base != nil && first.head != nil && (bi.kind == itemResource || bi.kind == itemData):
+			path := append(slices.Clone(prefix), k)
+			child := *ctx
+			child.mayMerge = ctx.mayMerge || d.c.mayMerge(ctx, path, bg, hg)
 			for i := range min(len(bl), len(hl)) {
-				d.body(bi, hi, bl[i].Body, hl[i].Body, append(slices.Clone(prefix), k), false, ctx)
+				d.body(bi, hi, bl[i].Body, hl[i].Body, path, false, &child)
 			}
 			for _, extra := range extras(bl, hl) {
 				e := s

@@ -426,6 +426,7 @@ func TestBlockArgumentEvidence(t *testing.T) {
 			dyn("var.a", "      in {\n        x = [try(rule.value.x, 1)]\n      }\n"), "dynamic.rule", reasonNotShown},
 		{"dynamic, another label on a static block of the content", dyn("var.a", "      in \"l\" {\n      }\n"), dyn("var.a", "      in \"m\" {\n      }\n"), "dynamic.rule", reasonBlock},
 		{"added, an empty object on the other side", "", dyn("var.off ? { x = var.b } : {}", arg("1")), "dynamic.rule", ""},
+		{"added, no siblings made by default", "", dyn("var.none", nested(arg("var.a"))+nested(arg("1"))), "dynamic.rule", ""},
 		{"added, an object on both sides", "", dyn("var.a != null ? { x = var.a } : { y = 1 }", arg("1")), "dynamic.rule", reasonNotShown},
 		// The example sets var.a to true; a caller with false loses its rules.
 		{"for_each made a conditional", dyn("var.b", arg("1")), dyn("var.a ? var.b : []", arg("2")), "dynamic.rule", reasonNotShown},

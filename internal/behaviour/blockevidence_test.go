@@ -46,8 +46,7 @@ func TestBlockEvidence(t *testing.T) {
 		{"dynamic removed beside a static block", static("a") + dyn("rule", "var.a", arg("1")), static("a"), "dynamic.rule", StateUnverifiable, reasonBlock},
 		{"static removed beside a dynamic block", static("a") + dyn("rule", "var.a", ""), dyn("rule", "var.a", ""), "rule", StateUnverifiable, reasonBlock},
 		{"second static removed", static("a") + static("b"), static("a"), "rule", StateUnverifiable, reasonBlock},
-		// A static block is always made.
-		{"static changed beside a dynamic block", static("a") + dyn("rule", "var.a", ""), static("b") + dyn("rule", "var.a", ""), "rule.id", StateCovered, ""},
+		{"static changed beside a dynamic block", static("a") + dyn("rule", "var.a", ""), static("b") + dyn("rule", "var.a", ""), "rule.id", StateUnverifiable, reasonSiblings},
 		{"static added beside a dynamic block", dyn("rule", "var.a", ""), static("a") + dyn("rule", "var.a", ""), "rule", StateUnverifiable, reasonBlock},
 		{"second static added", static("a"), static("a") + static("b"), "rule", StateUnverifiable, reasonBlock},
 		{"static added alone", "", static("a"), "rule", StateCovered, ""},
@@ -137,6 +136,84 @@ func TestBlockEvidence(t *testing.T) {
 			s := stateByID(evalWith(t, r, ladder(t, "", cov)), tr.ID)
 			if s.State != c.want || c.reason != "" && !strings.Contains(s.Reason, c.reason) {
 				t.Errorf("state %s (%s), want %s", s.State, s.Reason, c.want)
+			}
+		})
+	}
+}
+
+// TestSiblingEvidence: when var.a is "first" the set already contains
+// both values. With any other input the same edit removes "first".
+func TestSiblingEvidence(t *testing.T) {
+	t.Parallel()
+	const (
+		first      = "  rule { id = \"first\" }\n"
+		second     = "  rule { id = \"second\" }\n"
+		input      = "  rule { id = var.a }\n"
+		dynamic    = "  dynamic \"rule\" {\n    for_each = var.a\n    content { id = rule.value }\n  }\n"
+		dynLiteral = "  dynamic \"rule\" {\n    for_each = [1]\n    content { id = 1 }\n  }\n"
+		escape     = "  _ {\n" + input + "  }\n"
+	)
+	outer := func(s string) string { return "  rule {\n" + strings.ReplaceAll(s, "rule", "inner") + "  }\n" }
+	content := func(s string) string {
+		return "  dynamic \"rule\" {\n    for_each = [1]\n    content {\n" + strings.ReplaceAll(s, "rule", "inner") + "    }\n  }\n"
+	}
+	labeled := func(s string) string { return strings.Replace(s, "rule", `rule "b"`, 1) }
+	const other = "  rule \"a\" { id = var.a }\n"
+	for _, c := range []struct{ name, mode, base, head, attr, reason string }{
+		{"set", "set", input + second + first, input + second + second, "rule.id", reasonSiblings},
+		{"no schema", "", input + first, input + second, "rule.id", reasonSiblings},
+		{"list", "list", input + first, input + second, "rule.id", ""},
+		{"map", "map", other + labeled(first), other + labeled(second), "rule.id", ""},
+		{"escape at base", "", escape + first, second, "rule.id", reasonSiblings},
+		{"escape at head", "", first, escape + second, "rule.id", reasonSiblings},
+		{"two constants", "set", first + second, second + second, "rule.id", ""},
+		{"two constants without schema", "", first + second, second + second, "rule.id", ""},
+		{"dynamic sibling", "set", dynamic + first, dynamic + second, "rule.id", reasonSiblings},
+		{"dynamic sibling in list", "list", dynamic + first, dynamic + second, "rule.id", ""},
+		{"dynamic only at base", "set", dynamic + first, second, "rule.id", reasonSiblings},
+		{"dynamic only at head", "set", first, dynamic + second, "rule.id", reasonSiblings},
+		{"caller only at base", "set", first + input, second, "rule.id", reasonSiblings},
+		{"caller only at head", "set", first, second + input, "rule.id", reasonSiblings},
+		{"inner set", "list", outer(input + first), outer(input + second), "rule.inner.id", reasonSiblings},
+		{"inner list", "set", outer(input + first), outer(input + second), "rule.inner.id", ""},
+		{"outer set", "set", outer(first) + outer(input), outer(second) + outer(input), "rule.inner.id", reasonSiblings},
+		{"inner dynamic", "set", first + outer(dynLiteral), second + outer(dynLiteral), "rule.id", reasonSiblings},
+		{"null remains unshown", "set", first + input, "  rule { id = null }\n" + input, "rule.id", reasonBlockArg},
+		{"unchanged inner set", "list", content(input + first + "  other { n = 1 }\n"), content(input + first + "  other { n = 2 }\n"), "dynamic.rule", ""},
+		{"dynamic content", "list", content(input + first), content(input + second), "dynamic.rule", reasonSiblings},
+		{"dynamic content list", "set", content(input + first), content(input + second), "dynamic.rule", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sch := ""
+			if c.mode != "" {
+				inner := "list"
+				if c.mode == "list" {
+					inner = "set"
+				}
+				sch = writeJSON(t, "schema.json", fmt.Sprintf(`{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/a":{
+					"resource_schemas":{"a_b":{"version":0,"block":{"block_types":{"rule":{"nesting_mode":"%s","block":{
+					"block_types":{"inner":{"nesting_mode":"%s","block":{}}}}}}}}}}}}`, c.mode, inner))
+			}
+			tree := func(s string) map[string]string {
+				return map[string]string{"main.tf": evidenceVars + "resource \"a_b\" \"c\" {\n" + s + "}\n"}
+			}
+			r := runPair(t, tree(c.base), tree(c.head), sch)
+			tr := find(t, r, "main.tf", "a_b.c", c.attr)
+			got := stateByID(evalWith(t, r, ladder(t, "", evidenceCoverage)), tr.ID)
+			want := StateCovered
+			if c.reason != "" {
+				want = StateUnverifiable
+			}
+			if deref(tr.Reason) != c.reason || got.State != want {
+				t.Errorf("got %s (%s), want reason %q", got.State, got.Reason, c.reason)
+			}
+			if c.mode == "list" && c.attr == "rule.id" {
+				head := tree(c.head)
+				head["versions.tf"] = "terraform {\n  required_providers {\n    a = { source = \"hashicorp/a\", version = \"1.0.0\" }\n  }\n}\n"
+				r = runPair(t, tree(c.base), head, sch)
+				if deref(find(t, r, "main.tf", "a_b.c", c.attr).Reason) != reasonSiblings {
+					t.Error("trusted a list after the provider requirement changed")
+				}
 			}
 		})
 	}
