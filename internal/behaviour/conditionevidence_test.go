@@ -32,6 +32,8 @@ func TestConditionEvidence(t *testing.T) {
 		{"ephemeral lifecycle", "", "ephemeral \"a_b\" \"d\" {\nlifecycle {\n" + condition("precondition", direct) + "}\n}\n", StateUnverifiable},
 		{"count index", "count = 2\n" + post("count.index"), "", StateCovered},
 		{"each unrelated", "for_each = var.b\n" + post("each.key"), "", StateCovered},
+		{"missing count", post("count.index"), "", StateUnverifiable},
+		{"each outside owner", "", "locals { key = each.key }\n" + check("local.key"), StateUnverifiable},
 		{"each reads argument", "", "resource \"a_b\" \"d\" {\nfor_each = { key = a_b.c.n }\n" + post("each.value") + "}\n", StateUnverifiable},
 		{"count reads argument", "", "resource \"a_b\" \"d\" {\ncount = length(a_b.c.n)\n" + post("count.index") + "}\n", StateUnverifiable},
 		{"other self attribute", post("self.keep"), "", StateCovered},
@@ -100,13 +102,15 @@ resource "a_b" "c" {
 %s
 `, fn, each, extra)}
 	}
-	r := runPair(t, tree("lower", "[1]", ""), tree("upper", "[2]", `resource "a_b" "d" { n = 1 }`), "")
-	if len(r.Triggers) < 3 {
-		t.Fatal("expected a wrapper, for_each and new resource")
+	r := runPair(t, tree("lower", "[1]", `resource "a_b" "e" { n = 1 }`), tree("upper", "[2]", `resource "a_b" "e" { n = 2 }
+resource "a_b" "d" { n = 1 }`), "")
+	if len(r.Triggers) < 4 {
+		t.Fatal("expected a wrapper, for_each, literal and new resource")
 	}
+	literal := find(t, r, "main.tf", "a_b.e", "n")
 	for _, tr := range r.Triggers {
-		if strings.Contains(deref(tr.Reason), reasonCondition) {
-			t.Errorf("condition affected %s", tr.ID)
+		if strings.Contains(deref(tr.Reason), reasonCondition) != (tr.ID == literal.ID) {
+			t.Errorf("condition should affect only %s, got %s: %v", literal.ID, tr.ID, deref(tr.Reason))
 		}
 	}
 }
@@ -154,6 +158,24 @@ func TestConditionScope(t *testing.T) {
 	opaque["other.tf.json"] = `{"check":{"hidden":{"assert":{"condition":"${a_b.c.n != 2}","error_message":"no"}}}}`
 	checkConditionEvidence(t, opaque, tree(2, "", "var.b"), "a_b.c", "n", StateUnverifiable)
 	checkConditionEvidence(t, tree(2, "", "var.b"), opaque, "a_b.c", "n", StateUnverifiable)
+
+	// A caller with no .tf files can still read an exported value.
+	for _, file := range []string{"main.tf.json", "main.tofu", "main.tofu.json", ".hidden.tf.json", "README.md"} {
+		t.Run(file, func(t *testing.T) {
+			const export = "output \"o\" { value = a_b.c.n }\n"
+			base, head := tree(1, export, "var.b"), tree(2, export, "var.b")
+			base["caller/"+file], head["caller/"+file] = "{}", "{}"
+			want := StateUnverifiable
+			if file == ".hidden.tf.json" || file == "README.md" {
+				want = StateCovered
+			}
+			checkConditionEvidence(t, base, head, "a_b.c", "n", want)
+		})
+	}
+	added := tree(2, "", "var.b")
+	added["child/main.tf"] = "output \"o\" { value = 1 }\n"
+	checkConditionEvidence(t, tree(1, "", "var.b"), added, "a_b.c", "n", StateCovered)
+	checkConditionEvidence(t, added, tree(1, "", "var.b"), "a_b.c", "n", StateCovered)
 }
 
 // The example calls the changed directory directly. Its plan cannot show
@@ -186,9 +208,12 @@ func TestConditionModules(t *testing.T) {
 		{"up twice", "child/inner", up, input + call("./inner", "var.x") + output("module.x.o"), input + output("a_b.c.n"), StateUnverifiable},
 		{"up through a local", "child", up, input + "locals { n = a_b.c.n }\n" + output("local.n"), "", StateUnverifiable},
 		{"up indexed", "child", strings.Replace(call("./child", "null"), "source =", "count = 1\n source =", 1) + fmt.Sprintf(check, "module.x[0].o"), input + output("a_b.c.n"), "", StateUnverifiable},
+		{"up whole module unrelated", "child", call("./child", "null") + fmt.Sprintf(check, "jsonencode(module.x)"), input + output("var.x"), "", StateCovered},
+		{"up indirect module", "child", call("./child", "null") + fmt.Sprintf(check, "module[var.name].o"), input + output("a_b.c.n"), "", StateUnverifiable},
 		{"up missing output", "child", up, input, "", StateUnverifiable},
 		{"up unreadable caller", "child", "invalid {", output("a_b.c.n"), "", StateUnverifiable},
 		{"up unknown source", "child", "module \"x\" { source = var.src }\n" + fmt.Sprintf(check, "module.x.o"), output("a_b.c.n"), "", StateUnverifiable},
+		{"up invalid source", "child", "module \"x\" { source = 3 }\n" + fmt.Sprintf(check, "module.x.o"), output("a_b.c.n"), "", StateUnverifiable},
 		{"up then down to sibling", "child", call("./child", "null") + "module \"y\" {\n source = \"./child/inner\"\n x = module.x.o\n}\n", input + output("a_b.c.n"), validate, StateUnverifiable},
 		{"parent path", ".", output("a_b.c.n"), call("../", "null") + fmt.Sprintf(check, "module.x.o"), "", StateUnverifiable},
 		{"up unrelated output", "child", up, input + output("var.x") + "output \"other\" { value = a_b.c.n }\n", "", StateCovered},
