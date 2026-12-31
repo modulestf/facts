@@ -104,8 +104,13 @@ func (d *decomposer) showsBlock(bsrc, hsrc []byte, b, h *hclsyntax.Block, ctx *r
 			}
 			// Terraform consumes the dynamic block's for_each and labels
 			// directly. Its content can be converted by the provider schema.
-			shape := argumentShape{ordered: true, text: true}
-			if !dynamic {
+			var shape argumentShape
+			switch {
+			case dynamic && name == "for_each":
+				shape.direct = true
+			case dynamic && name == "labels":
+				shape.typ = cty.List(cty.String)
+			case !dynamic:
 				shape = d.c.argumentShape(ctx, append(path, name))
 			}
 			if why := d.showsArg(bx, hx, bb != nil && (!dynamic || name != "for_each"), shape); why != "" {
@@ -253,48 +258,73 @@ func madeSide(c *hclsyntax.ConditionalExpr) hclsyntax.Expression {
 	return nil
 }
 
-// used reports a change of an expression that every caller of the base gets
-// alike, and that is in the value: every node from the root of each side to
-// each changed part is on the list of parts, and each changed part is fixed at
-// both revisions, or keeps the value a caller of the base has. A part that
-// reads an input is neither: an example can set the input to what the other
-// side gives, and then plans the same. Two sides of one form are compared
-// part by part; text is compared by its bytes, since a comment sign in a
-// template is text.
+// used compares individual parts only when conversion keeps them separate.
+// Otherwise the entire change must be fixed for callers of the base.
 func (d *decomposer) used(b, h *exprInfo, shape argumentShape) bool {
+	if fixed(d.base, b.expr) && fixed(d.head, h.expr) || d.keeps(b, h) {
+		return true
+	}
 	bp, okB := parts(b.expr)
 	hp, okH := parts(h.expr)
 	if !okB || !okH || !sameForm(b.expr, h.expr) {
-		return fixed(d.base, b.expr) && fixed(d.head, h.expr) || d.keeps(b, h)
-	}
-	// A set can discard a constant element that equals a caller's input.
-	// With one element on each side there is nothing to merge.
-	if _, tuple := unwrap(b.expr).(*hclsyntax.TupleConsExpr); tuple && !shape.ordered && (len(bp) != 1 || len(hp) != 1) {
-		return fixed(d.base, b.expr) && fixed(d.head, h.expr)
+		return false
 	}
 	// The bytes of a template's text can be those of an interpolation.
 	same := func(x, y hclsyntax.Expression) bool {
 		return sameForm(x, y) && bytes.Equal(x.Range().SliceBytes(b.src), y.Range().SliceBytes(h.src))
 	}
-	isFixed := func(v *view) func(hclsyntax.Expression) bool {
-		return func(e hclsyntax.Expression) bool { return fixed(v, e) }
+	compare := func(x, y hclsyntax.Expression, ty cty.Type) bool {
+		return d.used(&exprInfo{x, b.src}, &exprInfo{y, h.src}, argumentShape{typ: ty})
 	}
-	if _, object := unwrap(b.expr).(*hclsyntax.ObjectConsExpr); object {
-		// By key: a value under another key is another part.
+	ty := shape.typ
+	var elem cty.Type
+	switch unwrap(b.expr).(type) {
+	case *hclsyntax.ObjectConsExpr:
+		if !shape.direct && !ty.IsMapType() && !ty.IsObjectType() {
+			return false
+		}
 		bv, hv := byKey(bp), byKey(hp)
 		for k, x := range bv {
-			if y := hv[k]; y == nil && !fixed(d.base, x) || y != nil && !same(x, y) && !d.used(&exprInfo{x, b.src}, &exprInfo{y, h.src}, argumentShape{}) {
+			y := hv[k]
+			if y != nil && same(x, y) {
+				continue
+			}
+			switch {
+			case ty.IsObjectType():
+				if !ty.HasAttribute(k) {
+					return false // conversion discards extra keys
+				}
+				elem = ty.AttributeType(k)
+			case ty.IsMapType():
+				elem = ty.ElementType()
+			}
+			if y == nil && !fixed(d.base, x) || y != nil && !compare(x, y, elem) {
 				return false
 			}
 		}
 		for k, y := range hv {
-			if bv[k] == nil && !fixed(d.head, y) {
+			if bv[k] == nil && (ty.IsObjectType() && !ty.HasAttribute(k) || !fixed(d.head, y)) {
 				return false
 			}
 		}
 		return true
+	case *hclsyntax.TupleConsExpr:
+		// A set can merge an element with a caller's input.
+		if ty.IsListType() || ty.IsSetType() && len(bp) == 1 && len(hp) == 1 {
+			elem = ty.ElementType()
+		} else if !shape.direct {
+			return false
+		}
+	case *hclsyntax.TemplateWrapExpr:
+		// A single interpolation returns the wrapped value unchanged.
+		return compare(bp[0], hp[0], ty)
+	case *hclsyntax.TemplateExpr:
+		if !ty.Equals(cty.String) {
+			return false
+		}
+	default:
+		return false
 	}
-	template, isTemplate := unwrap(b.expr).(*hclsyntax.TemplateExpr)
 	for len(bp) > 0 && len(hp) > 0 && same(bp[0], hp[0]) {
 		bp, hp = bp[1:], hp[1:]
 	}
@@ -302,27 +332,15 @@ func (d *decomposer) used(b, h *exprInfo, shape argumentShape) bool {
 		bp, hp = bp[:len(bp)-1], hp[:len(hp)-1]
 	}
 	// Moving text across an interpolation can plan the same for one input.
-	// Even a single changed suffix can disappear when converted to a number:
-	// appending a zero to "00" and "10" has different effects.
-	if isTemplate && (max(len(bp), len(hp)) > 1 || !shape.text && numericTemplate(template)) {
-		return fixed(d.base, b.expr) && fixed(d.head, h.expr)
+	if _, template := unwrap(b.expr).(*hclsyntax.TemplateExpr); template && max(len(bp), len(hp)) > 1 {
+		return false
 	}
 	if len(bp) != len(hp) {
-		return all(bp, isFixed(d.base)) && all(hp, isFixed(d.head))
+		return all(bp, func(e hclsyntax.Expression) bool { return fixed(d.base, e) }) &&
+			all(hp, func(e hclsyntax.Expression) bool { return fixed(d.head, e) })
 	}
 	for i := range bp {
-		if !same(bp[i], hp[i]) && !d.used(&exprInfo{bp[i], b.src}, &exprInfo{hp[i], h.src}, argumentShape{}) {
-			return false
-		}
-	}
-	return true
-}
-
-// numericTemplate reports whether the literal text leaves open a conversion
-// to a decimal number. Interpolations can supply any remaining digits.
-func numericTemplate(t *hclsyntax.TemplateExpr) bool {
-	for _, p := range t.Parts {
-		if x, ok := p.(*hclsyntax.LiteralValueExpr); ok && x.Val.Type().Equals(cty.String) && strings.Trim(x.Val.AsString(), "+-.0123456789eE") != "" {
+		if !same(bp[i], hp[i]) && !compare(bp[i], hp[i], elem) {
 			return false
 		}
 	}

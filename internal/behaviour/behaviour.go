@@ -293,11 +293,12 @@ func (c *classifier) decompose(dir string, changes []change) []spec {
 	return d.out
 }
 
-// argumentShape records which conversions the schema rules out at the
-// argument itself. Neither guarantee extends to its children.
+// A provider argument has one destination type at both revisions or none
+// we can rely on. Terraform consumes dynamic for_each directly, without
+// converting tuple elements or object values to a common type.
 type argumentShape struct {
-	ordered bool // a tuple cannot collapse into a set
-	text    bool // a template cannot become a number
+	typ    cty.Type
+	direct bool
 }
 
 func (c *classifier) argumentShape(ctx *resourceCtx, p []string) argumentShape {
@@ -305,14 +306,43 @@ func (c *classifier) argumentShape(ctx *resourceCtx, p []string) argumentShape {
 		return argumentShape{}
 	}
 	_, f := c.schema.Lookup(schema.Query{Source: ctx.source, DataSource: ctx.mode == itemData, Type: ctx.typ, Path: p})
-	a := f.Attribute
-	if a == nil {
+	ty := argumentType(f.Attribute)
+	if ty == cty.NilType || ty.HasDynamicTypes() {
 		return argumentShape{}
 	}
-	if n := a.AttributeNestedType; n != nil {
-		return argumentShape{ordered: n.NestingMode == tfjson.SchemaNestingModeList}
+	return argumentShape{typ: ty}
+}
+
+// argumentType includes nested attributes, where even one dynamic field
+// can make a list element's type depend on its siblings.
+func argumentType(a *tfjson.SchemaAttribute) cty.Type {
+	if a == nil {
+		return cty.NilType
 	}
-	return argumentShape{ordered: a.AttributeType.IsListType(), text: a.AttributeType.Equals(cty.String)}
+	n := a.AttributeNestedType
+	if n == nil {
+		return a.AttributeType
+	}
+	fields := make(map[string]cty.Type, len(n.Attributes))
+	for name, child := range n.Attributes {
+		ty := argumentType(child)
+		if ty == cty.NilType {
+			return cty.NilType
+		}
+		fields[name] = ty
+	}
+	obj := cty.Object(fields)
+	switch n.NestingMode {
+	case tfjson.SchemaNestingModeSingle:
+		return obj
+	case tfjson.SchemaNestingModeList:
+		return cty.List(obj)
+	case tfjson.SchemaNestingModeMap:
+		return cty.Map(obj)
+	case tfjson.SchemaNestingModeSet:
+		return cty.Set(obj)
+	}
+	return cty.NilType
 }
 
 // optionalComputed reports whether a changed resource argument may be
