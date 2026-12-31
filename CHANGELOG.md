@@ -1,3 +1,12 @@
+## [0.25.2](https://github.com/modulestf/facts/compare/v0.25.1...v0.25.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **behaviour:** Refuse plan coverage for arguments read by unchanged conditions ([#194](https://github.com/modulestf/facts/issues/194)) ([88b937d](https://github.com/modulestf/facts/commit/88b937ddf4b35617df2e933bc5c9582e4f56e7aa)), closes [#190](https://github.com/modulestf/facts/issues/190)
+
+
+
 ## [0.25.1](https://github.com/modulestf/facts/compare/v0.25.0...v0.25.1) (2026-12-31)
 
 
