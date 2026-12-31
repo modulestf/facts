@@ -2,6 +2,7 @@ package behaviour
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,12 +86,8 @@ func TestExampleVersionFloor(t *testing.T) {
 				"examples/demo/main.tf": remote + strings.Replace(module(`"../../"`), "callee", "root", 1)}
 			head := map[string]string{"main.tf": base["main.tf"], floorFile: floorHead,
 				"examples/demo/main.tf": base["examples/demo/main.tf"]}
-			for p, content := range tc.baseEdits {
-				base[p] = content
-			}
-			for p, content := range tc.headEdits {
-				head[p] = content
-			}
+			maps.Copy(base, tc.baseEdits)
+			maps.Copy(head, tc.headEdits)
 			o := floorOptions(t, base, head)
 			o.RepositoryRoot = !tc.prefixed
 			r, err := Run(o)
