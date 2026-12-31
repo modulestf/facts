@@ -212,6 +212,12 @@ func TestConditionModules(t *testing.T) {
 		{"registry count", ".", "module \"x\" {\n source = \"example/name/provider\"\n count = a_b.c.n == \"new\" ? 1 : 0\n}\n", "", "", StateUnverifiable},
 		{"git for_each", ".", "module \"x\" {\n source = \"git::https://example.com/m.git\"\n for_each = a_b.c.n == \"new\" ? {k=1} : {}\n}\n", "", "", StateUnverifiable},
 		{"call depends_on", ".", "module \"x\" {\n source = \"./child\"\n depends_on = [a_b.c]\n x = 1\n}\n", validate, "", StateUnverifiable},
+		{"inherited default", ".", "provider \"aws\" { region = a_b.c.n }\n" + call("./child", "1"), input + "data \"aws_b\" \"d\" {}\n" + fmt.Sprintf(check, "data.aws_b.d.id"), "", StateUnverifiable},
+		{"caller alias unresolved", ".", "provider \"aws\" {\n alias = \"west\"\n region = a_b.c.n\n}\n" + call("./child", "1"), input + "data \"aws_b\" \"d\" { provider = aws.east }\n" + fmt.Sprintf(check, "data.aws_b.d.id"), "", StateUnverifiable},
+		{"passed alias", ".", "provider \"aws\" {\n alias = \"west\"\n region = a_b.c.n\n}\n" + call("./child", "1\n providers = { aws = aws.west }"), validate, "", StateUnverifiable},
+		{"mapped child alias", ".", "provider \"aws\" { region = a_b.c.n }\nprovider \"aws\" { alias = \"west\" }\n" + call("./child", "1\n providers = { aws.east = aws.west }"), validate, "", StateCovered},
+		{"unknown provider map", ".", call("./child", "1\n providers = var.bindings"), validate, "", StateUnverifiable},
+		{"no provider inherited", ".", "provider \"aws\" {\n alias = \"west\"\n region = a_b.c.n\n}\n" + call("./child", "1"), validate, "", StateCovered},
 		{"down validation", ".", down, validate, "", StateUnverifiable},
 		{"down precondition", ".", down, input + localBinding + fmt.Sprintf(check, "local.next"), "", StateUnverifiable},
 		{"down twice", ".", down, input + localBinding + call("./inner", "local.next"), validate, StateUnverifiable},
@@ -313,8 +319,16 @@ check "ok" {
 		{"owner independent", "resource \"a_b\" \"d\" {\n count = 1\n" + pre, StateCovered},
 		{"explicit dependency", "resource \"a_b\" \"d\" {\n depends_on = [a_b.c]\n" + pre, StateUnverifiable},
 		{"computed sibling", "resource \"a_b\" \"d\" {\n bucket = null\n bucket_prefix = a_b.c.n\n}\n" + fmt.Sprintf(assertion, "a_b.d.bucket"), StateUnverifiable},
-		{"provider alias", "resource \"a_b\" \"d\" {\n provider = aws.x\n" + pre, StateCovered},
-		{"provider configuration", "provider \"aws\" {\n alias = x\n region = a_b.c.n\n}\nresource \"a_b\" \"d\" {\n provider = aws.x\n" + pre, StateUnverifiable},
+		{"no provider configuration", "resource \"a_b\" \"d\" {\n provider = aws.x\n" + pre, StateCovered},
+		{"provider configuration", "provider \"aws\" {\n alias = \"x\"\n region = a_b.c.n\n}\nresource \"a_b\" \"d\" {\n provider = aws.x\n" + pre, StateUnverifiable},
+		{"quoted provider reference", "provider \"aws\" {\n alias = \"west\"\n region = a_b.c.n\n}\nresource \"a_b\" \"d\" {\n provider = \"aws.west\"\n" + pre, StateUnverifiable},
+		{"missing alias", "provider \"aws\" { region = var.b }\nresource \"a_b\" \"d\" {\n provider = aws.x\n" + pre, StateUnverifiable},
+		{"other alias", "provider \"aws\" {\n alias = \"x\"\n region = a_b.c.n\n}\nprovider \"aws\" {\n alias = \"y\"\n region = var.b\n}\nresource \"a_b\" \"d\" {\n provider = aws.y\n" + pre, StateCovered},
+		{"default resource", "provider \"aws\" { region = a_b.c.n }\nresource \"aws_b\" \"d\" {\n" + pre, StateUnverifiable},
+		{"default data", "provider \"aws\" { region = a_b.c.n }\ndata \"aws_b\" \"d\" {}\n" + fmt.Sprintf(assertion, "data.aws_b.d.id"), StateUnverifiable},
+		{"default ephemeral", "provider \"aws\" { region = a_b.c.n }\nephemeral \"aws_b\" \"d\" {}\n" + fmt.Sprintf(assertion, "ephemeral.aws_b.d.id"), StateUnverifiable},
+		{"default scoped data", "provider \"aws\" { region = a_b.c.n }\n" + strings.ReplaceAll(fmt.Sprintf(scoped, "var.b"), "a_b", "aws_b"), StateUnverifiable},
+		{"different provider", "provider \"aws\" { region = a_b.c.n }\nresource \"a_b\" \"d\" {\n" + pre, StateCovered},
 		{"iterator", fmt.Sprintf(dynamic, "var.b", "", "rule") + fmt.Sprintf(assertion, "a_b.d.result"), StateCovered},
 		{"custom iterator", fmt.Sprintf(dynamic, "var.b", "iterator = item", "item") + fmt.Sprintf(assertion, "a_b.d.result"), StateCovered},
 		{"iterator source", fmt.Sprintf(dynamic, "[a_b.c.n]", "iterator = item", "item") + fmt.Sprintf(assertion, "a_b.d.result"), StateUnverifiable},
@@ -352,24 +366,74 @@ module "external" {
 				want = StateUnverifiable
 			}
 			checkConditionEvidence(t, tree(1), tree(2), "a_b.c", "n", want)
+			// A change in the caller itself can still feed a child condition.
+			file := dir + "/main.tf"
+			caller := func(n int) map[string]string {
+				return map[string]string{
+					file:      fmt.Sprintf("resource \"a_b\" \"c\" { n = %d }\nmodule \"x\" {\n source = %q\n x = a_b.c.n\n}\n", n, strings.Repeat("../", strings.Count(dir, "/")+1)),
+					"main.tf": "variable \"x\" {\n validation {\n condition = var.x > 0\n error_message = \"bad\"\n }\n}\n",
+				}
+			}
+			tr := find(t, runPair(t, caller(1), caller(2), ""), file, "a_b.c", "n")
+			if !strings.Contains(str(tr.Reason), reasonCondition) {
+				t.Errorf("missing condition on caller change: %+v", tr)
+			}
 		})
+	}
+}
+
+// Many distinct bindings and many callers cannot multiply the graph walk.
+func TestConditionProviderBudget(t *testing.T) {
+	t.Parallel()
+	g := newConditionGraph(nil)
+	g.providers["aws"] = map[string]bool{".": true}
+	unrelated := planBlock{"other", "a_b.c"}
+	g.add(unrelated)
+	for i := range 12 {
+		call := planBlock{".", fmt.Sprintf("@module.x%d", i)}
+		g.calls[call] = "child"
+		g.deps[planBlock{"child", "@calls"}] = append(g.deps[planBlock{"child", "@calls"}], call)
+	}
+	affected := map[planBlock]string{}
+	g.walk([]planBlock{{"child", "provider.aws.west"}, {"child", "provider.aws.east"}}, "", affected)
+	if _, ok := affected[unrelated]; !ok {
+		t.Error("exhausted provider search must refuse coverage")
 	}
 }
 
 func TestConditionBudget(t *testing.T) {
 	t.Parallel()
-	// A parse failure outside the changed directory must carry its limit
-	// through claims evaluation, even if the change itself decomposes.
+	// Only paths through the unreadable caller carry a review tool limit.
 	deep := "locals { x = " + strings.Repeat("(", 100) + "1" + strings.Repeat(")", 100) + " }\n"
-	files := func(n int) map[string]string {
-		return map[string]string{
-			"main.tf":       fmt.Sprintf("resource \"a_b\" \"c\" { n = %d }\n", n),
-			"other/main.tf": deep,
-		}
-	}
-	tr := find(t, runPair(t, files(1), files(2), ""), "main.tf", "a_b.c", "n")
-	if tr.Limit != LimitParser || evalOne(tr, noLadder()).Limit != LimitParser {
-		t.Errorf("missing condition scan limit: %+v", tr)
+	big := "# " + strings.Repeat("x", 3<<20)
+	const export = "output \"o\" { value = a_b.c.n }\n"
+	const checked = "output \"o\" {\n value = a_b.c.n\n precondition {\n condition = a_b.c.n > 0\n error_message = \"bad\"\n }\n}\n"
+	for _, tc := range []struct {
+		name, caller, base, head, output, want, limit string
+	}{
+		{"parser", "other", deep, deep, export, StateUnverifiable, LimitParser},
+		{"file size", "other", big, big, export, StateUnverifiable, LimitFileSize},
+		{"different limits", "other", deep, big, export, StateUnverifiable, ""},
+		{"malformed too", "other", deep, "bad {", export, StateUnverifiable, ""},
+		{"condition too", "other", deep, deep, checked, StateUnverifiable, ""},
+		{"no export", "other", deep, deep, "", StateCovered, ""},
+		{"ignored parser", "examples/demo", deep, deep, export, StateCovered, ""},
+		{"ignored size", "wrappers", big, big, export, StateCovered, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := func(n int, caller string) map[string]string {
+				return map[string]string{
+					"main.tf":              fmt.Sprintf("resource \"a_b\" \"c\" { n = %d }\n", n) + tc.output,
+					tc.caller + "/main.tf": caller,
+				}
+			}
+			r := runPair(t, files(1, tc.base), files(2, tc.head), "")
+			tr := find(t, r, "main.tf", "a_b.c", "n")
+			got := stateByID(evalWith(t, r, ladder(t, "", evidenceCoverage)), tr.ID)
+			if tr.Limit != tc.limit || got.Limit != tc.limit || got.State != tc.want {
+				t.Errorf("trigger limit %q, got %s (%q), want %s (%q)", tr.Limit, got.State, got.Limit, tc.want, tc.limit)
+			}
+		})
 	}
 	// The larger unchanged file fits one scan per revision, not two.
 	tree := func(n int) string {

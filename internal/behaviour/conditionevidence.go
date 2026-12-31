@@ -1,7 +1,6 @@
 package behaviour
 
 import (
-	"cmp"
 	"path"
 	"slices"
 	"strings"
@@ -30,14 +29,15 @@ type conditionGraph struct {
 	deps       map[planBlock][]planBlock
 	conditions map[conditionKey]bool
 	calls      map[planBlock]string
-	opaque     bool
-	limit      string
+	opaque     map[planBlock]string       // unreadable callers and their sole limit, if any
+	providers  map[string]map[string]bool // directories configuring each provider name
 }
 
 func newConditionGraph(t *facts.Tree) *conditionGraph {
 	return &conditionGraph{
 		tree: t, seen: map[string]bool{}, deps: map[planBlock][]planBlock{},
 		conditions: map[conditionKey]bool{}, calls: map[planBlock]string{},
+		opaque: map[planBlock]string{}, providers: map[string]map[string]bool{},
 	}
 }
 
@@ -55,18 +55,21 @@ func ignoredCaller(dir string) bool {
 func (g *conditionGraph) file(p string, body *hclsyntax.Body, err error) {
 	g.seen[p] = true
 	dir := path.Dir(p)
-	if err != nil || body == nil || overrideName(path.Base(p)) {
-		g.calls[planBlock{dir, ""}] = ""
-		if !ignoredCaller(dir) {
-			g.opaque = true
-		}
-		if facts.IsLimitError(err) {
-			g.limit = LimitParser
-		}
-		return
+	all := planBlock{dir, ""}
+	if _, ok := g.deps[all]; !ok {
+		g.deps[all] = nil
 	}
-	if _, ok := g.deps[planBlock{dir, ""}]; !ok {
-		g.deps[planBlock{dir, ""}] = nil
+	if err != nil || body == nil || overrideName(path.Base(p)) {
+		limit := ""
+		switch {
+		case overrideName(path.Base(p)):
+		case facts.IsLimitError(err):
+			limit = LimitParser
+		case g.tree.Entries[p].Kind == facts.KindOversize:
+			limit = LimitFileSize
+		}
+		recordCause(g.opaque, all, limit)
+		return
 	}
 	for _, b := range body.Blocks {
 		name := strings.Join(b.Labels, ".")
@@ -76,7 +79,7 @@ func (g *conditionGraph) file(p string, body *hclsyntax.Body, err error) {
 			for name, a := range b.Body.Attributes {
 				k := planBlock{dir, "local." + name}
 				g.add(k)
-				g.refs(k, a.Expr, nil, false)
+				g.refs(k, a.Expr, nil)
 			}
 			continue
 		case "resource":
@@ -85,8 +88,15 @@ func (g *conditionGraph) file(p string, body *hclsyntax.Body, err error) {
 			addr = "var." + name
 		case "module", "output", "check", "ephemeral", "data":
 		case "provider":
+			if g.providers[name] == nil {
+				g.providers[name] = map[string]bool{}
+			}
+			g.providers[name][dir] = true
 			if a := b.Body.Attributes["alias"]; a != nil {
-				addr += "." + hcl.ExprAsKeyword(a.Expr)
+				addr += "." + aliasName(a, g.tree.Entries[p].Data)
+			} else {
+				defaults := planBlock{dir, "@defaults"}
+				g.deps[defaults] = append(g.deps[defaults], planBlock{dir, addr})
 			}
 		default:
 			continue
@@ -98,14 +108,18 @@ func (g *conditionGraph) file(p string, body *hclsyntax.Body, err error) {
 			// existence depends only on the call, never on its outputs.
 			call := planBlock{dir, "@" + addr}
 			g.deps[k] = append(g.deps[k], call)
-			if !ignoredCaller(dir) {
-				src, ok := conditionSource(dir, b.Body)
-				g.calls[call] = src
-				if !ok {
-					g.opaque = true
-				}
+			src, ok := conditionSource(dir, b.Body)
+			g.calls[call] = src
+			if !ok {
+				g.opaque[call] = ""
+			}
+			if b.Body.Attributes["providers"] == nil {
+				g.deps[call] = append(g.deps[call], planBlock{dir, "@defaults"})
 			}
 			k = call
+		}
+		if b.Type == "resource" || b.Type == "data" || b.Type == "ephemeral" {
+			g.defaultProvider(k, b)
 		}
 		if b.Type == "output" {
 			out := planBlock{dir, "@outputs"}
@@ -129,9 +143,17 @@ func (g *conditionGraph) file(p string, body *hclsyntax.Body, err error) {
 			case b.Type == "check" && c.Type == "data":
 				// A check-scoped data source is part of the check itself.
 				g.add(planBlock{dir, "data." + strings.Join(c.Labels, ".")})
+				g.defaultProvider(k, c)
 			}
 		}
 		g.body(k, b, nil)
+	}
+}
+
+func (g *conditionGraph) defaultProvider(k planBlock, b *hclsyntax.Block) {
+	if len(b.Labels) != 0 && b.Body.Attributes["provider"] == nil {
+		name, _, _ := strings.Cut(b.Labels[0], "_")
+		g.deps[k] = append(g.deps[k], planBlock{k.dir, "provider." + name})
 	}
 }
 
@@ -160,15 +182,44 @@ func (g *conditionGraph) body(k planBlock, b *hclsyntax.Block, scope []string) {
 		if b.Type == "dynamic" && name == "labels" {
 			active = inner
 		}
-		provider := b.Type == "module" && name == "providers" || (b.Type == "resource" || b.Type == "data" || b.Type == "ephemeral") && name == "provider"
-		g.refs(k, a.Expr, active, provider)
+		switch {
+		case b.Type == "module" && name == "providers":
+			// Keys name child providers. Only values bind caller configurations.
+			if obj, ok := a.Expr.(*hclsyntax.ObjectConsExpr); ok {
+				for _, item := range obj.Items {
+					g.providerRef(k, item.ValueExpr)
+				}
+			} else {
+				g.deps[k] = append(g.deps[k], planBlock{k.dir, ""})
+			}
+		case (b.Type == "resource" || b.Type == "data" || b.Type == "ephemeral") && name == "provider":
+			g.providerRef(k, a.Expr)
+		default:
+			g.refs(k, a.Expr, active)
+		}
 	}
 	for _, c := range b.Body.Blocks {
 		g.body(k, c, inner)
 	}
 }
 
-func (g *conditionGraph) refs(k planBlock, e hclsyntax.Expression, scope []string, provider bool) {
+func (g *conditionGraph) providerRef(k planBlock, e hclsyntax.Expression) {
+	name := ""
+	if tr, diags := hcl.AbsTraversalForExpr(e); !diags.HasErrors() && len(tr) <= 2 {
+		name = tr.RootName()
+		if len(tr) == 2 {
+			name += "." + attrName(tr[1])
+		}
+	} else if v, ok := facts.Constant(e); ok && v.Type() == cty.String && !v.IsNull() {
+		name = v.AsString()
+	}
+	if name != "" {
+		name = "provider." + name
+	}
+	g.deps[k] = append(g.deps[k], planBlock{k.dir, name})
+}
+
+func (g *conditionGraph) refs(k planBlock, e hclsyntax.Expression, scope []string) {
 	for _, tr := range e.Variables() {
 		root := tr.RootName()
 		if slices.Contains(scope, root) {
@@ -185,9 +236,6 @@ func (g *conditionGraph) refs(k planBlock, e hclsyntax.Expression, scope []strin
 		}
 		if (root == "data" || root == "ephemeral") && len(tr) > 2 {
 			addr += "." + attrName(tr[2])
-		}
-		if provider {
-			addr = "provider." + addr
 		}
 		g.deps[k] = append(g.deps[k], planBlock{k.dir, addr})
 	}
@@ -227,41 +275,68 @@ func (g *conditionGraph) finish(lim facts.Limits) {
 			g.file(p, b, err)
 		case isConfigName(p), strings.HasSuffix(p, ".tf.json"), strings.HasSuffix(p, ".tofu"), strings.HasSuffix(p, ".tofu.json"):
 			g.file(p, nil, nil)
-			if e.Kind == facts.KindOversize {
-				g.limit = LimitFileSize
-			}
 		}
 	}
 }
 
-// All blocks in a child depend on its call, including the count or
-// for_each that creates the instance. A module reference can consume any
-// output. Share the edges through one node per directory in each direction.
-func (g *conditionGraph) affected(other *conditionGraph) map[planBlock]bool {
-	var todo []planBlock
+// Keep a limit only if it accounts for every path to the block.
+func recordCause(causes map[planBlock]string, k planBlock, limit string) {
+	if prev, ok := causes[k]; ok && prev != limit {
+		limit = ""
+	}
+	causes[k] = limit
+}
+
+// Walk twice only if the change also touches an excluded caller. Add its
+// call edges on the second pass so they cannot affect the first result.
+func (g *conditionGraph) affected(other *conditionGraph, includeIgnored bool, affected map[planBlock]string) {
+	roots := map[string][]planBlock{}
 	for key := range g.conditions {
 		if other.conditions[key] {
-			todo = append(todo, key.owner)
+			roots[""] = append(roots[""], key.owner)
 		}
 	}
 	for call, child := range g.calls {
-		if _, ok := g.deps[planBlock{child, ""}]; child == "" || !ok {
-			todo = append(todo, call)
+		ignored := ignoredCaller(call.dir)
+		if ignored && !includeIgnored {
 			continue
 		}
-		parents := planBlock{child, "@calls"}
-		g.deps[parents] = append(g.deps[parents], call)
-		ref := planBlock{call.dir, strings.TrimPrefix(call.addr, "@")}
-		g.deps[ref] = append(g.deps[ref], planBlock{child, "@outputs"})
+		if _, ok := g.deps[planBlock{child, ""}]; child == "" || !ok {
+			roots[""] = append(roots[""], call)
+			continue
+		}
+		if ignored == includeIgnored {
+			parents := planBlock{child, "@calls"}
+			g.deps[parents] = append(g.deps[parents], call)
+			ref := planBlock{call.dir, strings.TrimPrefix(call.addr, "@")}
+			g.deps[ref] = append(g.deps[ref], planBlock{child, "@outputs"})
+		}
 	}
-	if g.opaque {
+	var opaque []string
+	for k, limit := range g.opaque {
+		// Even an excluded caller can itself be called by the changed block.
+		roots[limit] = append(roots[limit], k)
+		if includeIgnored || !ignoredCaller(k.dir) {
+			opaque = append(opaque, limit)
+		}
+	}
+	if len(opaque) != 0 {
+		limit := oneLimit(opaque)
 		for k := range g.deps {
 			if k.addr == "@outputs" {
-				todo = append(todo, k)
+				roots[limit] = append(roots[limit], k)
 			}
 		}
 	}
+	for limit, todo := range roots {
+		g.walk(todo, limit, affected)
+	}
+}
+
+// At most three walks, one each for known conditions, file size and parser limits.
+func (g *conditionGraph) walk(todo []planBlock, limit string, affected map[planBlock]string) {
 	seen := map[planBlock]bool{}
+	budget := len(g.calls) + len(g.deps)
 	for len(todo) > 0 {
 		k := todo[len(todo)-1]
 		todo = todo[:len(todo)-1]
@@ -269,15 +344,40 @@ func (g *conditionGraph) affected(other *conditionGraph) map[planBlock]bool {
 			continue
 		}
 		seen[k] = true
+		recordCause(affected, k, limit)
 		deps, ok := g.deps[k]
-		if !ok && (k.addr == "@outputs" || !strings.HasPrefix(k.addr, "@") && !strings.HasPrefix(k.addr, "provider.")) {
-			// An unresolved name could read any block in its directory.
-			todo = append(todo, planBlock{k.dir, ""})
+		if !ok {
+			switch {
+			case strings.HasPrefix(k.addr, "provider."):
+				// A caller can supply a missing provider. If the name is
+				// configured here but the binding is unknown, fail closed.
+				name, _, _ := strings.Cut(strings.TrimPrefix(k.addr, "provider."), ".")
+				if g.providers[name] == nil {
+					break
+				}
+				if g.providers[name][k.dir] {
+					todo = append(todo, planBlock{k.dir, ""})
+				}
+				parents := g.deps[planBlock{k.dir, "@calls"}]
+				// Bound the product of distinct bindings and caller edges.
+				// Refuse the whole walk on exhaustion, in any visit order.
+				budget -= len(parents)
+				if budget < 0 {
+					for node := range g.deps {
+						recordCause(affected, node, limit)
+					}
+					return
+				}
+				for _, call := range parents {
+					todo = append(todo, planBlock{call.dir, k.addr})
+				}
+			case k.addr == "@outputs" || !strings.HasPrefix(k.addr, "@"):
+				todo = append(todo, planBlock{k.dir, ""})
+			}
 		}
 		todo = append(todo, deps...)
 		todo = append(todo, planBlock{k.dir, "@calls"})
 	}
-	return seen
 }
 
 func (c *classifier) checkConditions(specs []spec) {
@@ -290,15 +390,19 @@ func (c *classifier) checkConditions(specs []spec) {
 	b, h := c.sites.graphs[0], c.sites.graphs[1]
 	b.finish(c.lim)
 	h.finish(c.lim)
-	before, after := b.affected(h), h.affected(b)
-	for i, s := range specs {
-		if !candidate(s) {
-			continue
+	for _, ignored := range []bool{false, true} {
+		if ignored && !slices.ContainsFunc(specs, func(s spec) bool { return candidate(s) && ignoredCaller(path.Dir(s.file)) }) {
+			break
 		}
-		k := planBlock{path.Dir(s.file), s.addr}
-		if before[k] || after[k] || b.limit != "" || h.limit != "" {
-			specs[i].reason = reasonCondition
-			specs[i].limit = cmp.Or(b.limit, h.limit)
+		affected := map[planBlock]string{}
+		b.affected(h, ignored, affected)
+		h.affected(b, ignored, affected)
+		for i, s := range specs {
+			k := planBlock{path.Dir(s.file), s.addr}
+			if limit, ok := affected[k]; ok && candidate(s) && ignoredCaller(k.dir) == ignored {
+				specs[i].reason = reasonCondition
+				specs[i].limit = limit
+			}
 		}
 	}
 }
