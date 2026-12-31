@@ -176,6 +176,10 @@ func TestConditionScope(t *testing.T) {
 	added["child/main.tf"] = "output \"o\" { value = 1 }\n"
 	checkConditionEvidence(t, tree(1, "", "var.b"), added, "a_b.c", "n", StateCovered)
 	checkConditionEvidence(t, added, tree(1, "", "var.b"), "a_b.c", "n", StateCovered)
+	broken := tree(1, "", "var.b")
+	broken["child/main.tf"] = "invalid {"
+	checkConditionEvidence(t, broken, added, "a_b.c", "n", StateCovered)
+	checkConditionEvidence(t, added, broken, "a_b.c", "n", StateCovered)
 }
 
 // The example calls the changed directory directly. Its plan cannot show
