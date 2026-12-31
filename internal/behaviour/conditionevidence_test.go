@@ -165,10 +165,10 @@ func TestConditionModules(t *testing.T) {
 	}
 	output := func(value string) string { return "output \"o\" { value = " + value + " }\n" }
 	const (
-		check    = "output \"ok\" {\n value = true\n precondition {\n condition = %s != \"new\"\n error_message = \"no\"\n }\n}\n"
-		validate = "variable \"x\" {\n validation {\n condition = var.x != \"new\"\n error_message = \"no\"\n }\n}\n"
-		input    = "variable \"x\" {}\n"
-		pass     = "locals { next = var.x }\n"
+		check        = "output \"ok\" {\n value = true\n precondition {\n condition = %s != \"new\"\n error_message = \"no\"\n }\n}\n"
+		validate     = "variable \"x\" {\n validation {\n condition = var.x != \"new\"\n error_message = \"no\"\n }\n}\n"
+		input        = "variable \"x\" {}\n"
+		localBinding = "locals { next = var.x }\n"
 	)
 	down := call("./child", "a_b.c.n")
 	up := call("./child", "null") + fmt.Sprintf(check, "module.x.o")
@@ -176,8 +176,8 @@ func TestConditionModules(t *testing.T) {
 		name, dir, root, child, grandchild, want string
 	}{
 		{"down validation", ".", down, validate, "", StateUnverifiable},
-		{"down precondition", ".", down, input + pass + fmt.Sprintf(check, "local.next"), "", StateUnverifiable},
-		{"down twice", ".", down, input + pass + call("./inner", "local.next"), validate, StateUnverifiable},
+		{"down precondition", ".", down, input + localBinding + fmt.Sprintf(check, "local.next"), "", StateUnverifiable},
+		{"down twice", ".", down, input + localBinding + call("./inner", "local.next"), validate, StateUnverifiable},
 		{"down unrelated input", ".", down, input + "variable \"y\" { default = 1 }\n" + fmt.Sprintf(check, "var.y"), "", StateCovered},
 		{"down other field", ".", call("./child", "a_b.c.keep"), validate, "", StateCovered},
 		{"down no condition", ".", down, input, "", StateCovered},
