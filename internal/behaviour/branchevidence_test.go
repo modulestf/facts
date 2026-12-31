@@ -9,6 +9,10 @@ import (
 
 const evidenceVars = "variable \"a\" {\n  type = any\n}\nvariable \"b\" {\n  type = any\n}\nvariable \"old\" {\n  default = null\n}\n"
 
+// Only "fa" completes the first template to false. Only "f" completes the second.
+const boolBefore = `"${var.a}lse"`
+const boolAfter = `"${var.a}alse"` //nolint:misspell // Intentional suffix of "false".
+
 // addedVars are the variables the head of evidence adds.
 const addedVars = `
 variable "unset" { default = null }
@@ -214,7 +218,7 @@ func TestBranchEvidence(t *testing.T) {
 		{"two changed parts with a constant", `"/aws/${local.word}/logs"`, `"/${local.word}/aws/logs"`, ""},
 		{"only the old template is constant", `"/aws/aws/logs"`, `"/${var.a}/aws/logs"`, reasonNotShown},
 		{"unified object without schema", `{a=var.a,b="1"}`, `{a=var.a,b=1}`, reasonNotShown},
-		{"bool without schema", `"${var.a}lse"`, `"${var.a}alse"`, reasonNotShown},
+		{"bool without schema", boolBefore, boolAfter, reasonNotShown},
 		{"single element without schema", `["${var.a}-x"]`, `["${var.a}-y"]`, reasonNotShown},
 		{"implicit number without schema", `"${var.a}0"`, `"${var.a}00"`, reasonNotShown},
 		{"numeric interpolation", `"${var.a}${0}"`, `"${var.a}${0}0"`, reasonNotShown},
@@ -344,8 +348,8 @@ func TestArgumentConversionEvidence(t *testing.T) {
 		{"object", `"type":["object",{"a":"string","b":"number"}]`, `{a=var.a,b=1}`, `{b=2,a=var.a}`, StateCovered},
 		{"discarded object field", `"type":["object",{"a":"string"}]`, `{a=var.a}`, `{a=var.a,b="x"}`, StateUnverifiable},
 		{"nested string", `"type":["list",["object",{"x":"string"}]]`, `[{x="${var.a}0"}]`, `[{x="${var.a}00"}]`, StateCovered},
-		{"nested bool", `"type":["map","bool"]`, `{x="${var.a}lse"}`, `{x="${var.a}alse"}`, StateUnverifiable},
-		{"bool", `"type":"bool"`, `"${var.a}lse"`, `"${var.a}alse"`, StateUnverifiable},
+		{"nested bool", `"type":["map","bool"]`, `{x=` + boolBefore + `}`, `{x=` + boolAfter + `}`, StateUnverifiable},
+		{"bool", `"type":"bool"`, boolBefore, boolAfter, StateUnverifiable},
 		{"string beside a call", `"type":"string"`, `"${try(var.a, "x")}-a"`, `"${try(var.a, "x")}-b"`, StateCovered},
 		{"comment text", `"type":"string"`, `"${var.a}#old"`, `"${var.a}#new"`, StateCovered},
 		{"removed extra field", `"type":["object",{"a":"string"}]`, `{a=var.a,b="x"}`, `{a=var.a}`, StateUnverifiable},
