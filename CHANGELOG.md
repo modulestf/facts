@@ -1,3 +1,12 @@
+## [0.25.1](https://github.com/modulestf/facts/compare/v0.25.0...v0.25.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **behaviour:** Refuse plan coverage when a set can merge sibling blocks ([#193](https://github.com/modulestf/facts/issues/193)) ([52cd6df](https://github.com/modulestf/facts/commit/52cd6dffc9c83623040cba9d4cb1d0d23a3252ca)), closes [#190](https://github.com/modulestf/facts/issues/190) [#190](https://github.com/modulestf/facts/issues/190)
+
+
+
 # [0.25.0](https://github.com/modulestf/facts/compare/v0.24.1...v0.25.0) (2026-12-31)
 
 
