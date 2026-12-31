@@ -318,3 +318,42 @@ func TestBlockOrderLinear(t *testing.T) {
 		t.Errorf("%d blocks listed, %d escapes, want %d each", listed, escapes, n)
 	}
 }
+
+// A required string is not a promise that the provider uses its exact
+// spelling to identify a set element. Even Terraform normalizes Unicode.
+func TestSetSiblingStrings(t *testing.T) {
+	t.Parallel()
+	sch := writeJSON(t, "schema.json", `{"format_version":"1.0","provider_schemas":{"registry.terraform.io/hashicorp/a":{
+		"resource_schemas":{"a_b":{"version":0,"block":{"block_types":{"rule":{"nesting_mode":"list","block":{
+		"block_types":{"condition":{"nesting_mode":"set","block":{"attributes":{
+			"variable":{"type":"string","required":true},"values":{"type":["list","string"],"required":true}
+		}}}}}}}}}}}}}`)
+	for _, c := range []struct{ name, left, right string }{
+		{"normalized by Terraform", `Cafe\u0301`, `Caf\u00e9`},
+		{"case folded by a provider", "SourceIp", "sourceip"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tree := func(value string) map[string]string {
+				return map[string]string{"main.tf": evidenceVars + fmt.Sprintf(`resource "a_b" "c" {
+  rule {
+    condition {
+      variable = "%s"
+      values   = [var.a]
+    }
+    condition {
+      variable = "%s"
+      values   = ["%s"]
+    }
+  }
+}
+`, c.left, c.right, value)}
+			}
+			r := runPair(t, tree("old"), tree("new"), sch)
+			tr := find(t, r, "main.tf", "a_b.c", "rule.condition.values")
+			got := stateByID(evalWith(t, r, ladder(t, "", evidenceCoverage)), tr.ID)
+			if got.State != StateUnverifiable || deref(tr.Reason) != reasonSiblings {
+				t.Errorf("got %s (%s), want refusal for possible set merging", got.State, got.Reason)
+			}
+		})
+	}
+}

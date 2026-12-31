@@ -134,6 +134,7 @@ func (c *classifier) run() (*Report, error) {
 		}
 		specs = append(specs, c.decompose(dir, changes)...)
 	}
+	c.checkConditions(specs, changes)
 	specs = append(specs, readTF(changes, specs, sc)...)
 	c.follow(specs)
 	r := c.report(changes, specs, inert)

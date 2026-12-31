@@ -12,6 +12,7 @@ import (
 // scan holds the read sites of both trees, and whether every .tf file of
 // both was scanned.
 type scan struct {
+	graphs   []*conditionGraph
 	sites    []facts.ReadSite
 	complete bool
 	roots    []string // the directories a root-anchored path may be relative to
@@ -22,7 +23,9 @@ func scanReadSites(trees []*facts.Tree, lim facts.Limits) (*scan, error) {
 	s := &scan{complete: true, roots: []string{"."}}
 	seen := map[string]bool{}
 	for _, t := range trees {
-		sites, complete, err := facts.ReadSites(t, lim)
+		g := newConditionGraph(t)
+		sites, complete, err := facts.ReadSitesWithBodies(t, lim, g.file)
+		s.graphs = append(s.graphs, g)
 		if err != nil {
 			return nil, err
 		}

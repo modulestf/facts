@@ -221,6 +221,7 @@ func TestBranchEvidence(t *testing.T) {
 		{"bool without schema", boolBefore, boolAfter, reasonNotShown},
 		{"single element without schema", `["${var.a}-x"]`, `["${var.a}-y"]`, reasonNotShown},
 		{"implicit number without schema", `"${var.a}0"`, `"${var.a}00"`, reasonNotShown},
+		{"binary exponent without schema", `"${var.a}p0"`, `"${var.a}p1"`, reasonNotShown},
 		{"numeric interpolation", `"${var.a}${0}"`, `"${var.a}${0}0"`, reasonNotShown},
 		{"numeric text in a singleton", `["${var.a}0"]`, `["${var.a}00"]`, reasonNotShown},
 		{"common text around a move", `"p${var.b}/aws/${var.a}/logs${var.b}q"`, `"p${var.b}/${var.a}/aws/logs${var.b}q"`, reasonNotShown},
@@ -371,6 +372,9 @@ func TestArgumentConversionEvidence(t *testing.T) {
 		// Deindenting the last line moves a space across the interpolation.
 		// Both prefixes span the same bytes. Only an empty input hides the move.
 		{"indented heredoc", `"type":"string"`, "<<-EOF\n\n    ${var.a} \n    end\n  EOF\n", "<<-EOF\n\n    ${var.a}\n   end\n  EOF\n", StateUnverifiable},
+		{"binary exponent", `"type":"number"`, `"${var.a}p0"`, `"${var.a}p1"`, StateUnverifiable},
+		{"uppercase binary exponent", `"type":"number"`, `"${var.a}P0"`, `"${var.a}P1"`, StateUnverifiable},
+		{"binary exponent as text", `"type":"string"`, `"${var.a}p0"`, `"${var.a}p1"`, StateCovered},
 		{"string with moved text", `"type":"string"`, `"/aws/${var.a}/logs"`, `"/${var.a}/aws/logs"`, StateUnverifiable},
 		{"string", `"type":"string"`, `"${var.a}0"`, `"${var.a}00"`, StateCovered},
 	} {

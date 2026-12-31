@@ -112,6 +112,12 @@ func (l Limits) readSitesCap() int { return cmp.Or(l.maxReadSites, defaultMaxRea
 // so a path no site reaches may still be read. It stops with ErrDeadline
 // when lim's deadline passes.
 func ReadSites(t *Tree, lim Limits) (sites []ReadSite, complete bool, err error) {
+	return ReadSitesWithBodies(t, lim, nil)
+}
+
+// ReadSitesWithBodies lets a caller inspect each parse during ReadSites,
+// including the error that stopped an incomplete scan.
+func ReadSitesWithBodies(t *Tree, lim Limits, visit func(string, *hclsyntax.Body, error)) (sites []ReadSite, complete bool, err error) {
 	var held []heldSite
 	refs := map[string]bool{}
 	uses := flowUses{}
@@ -134,6 +140,9 @@ func ReadSites(t *Tree, lim Limits) (sites []ReadSite, complete bool, err error)
 			return nil, false, nil // a JSON or OpenTofu file is not scanned; OpenTofu reads a .tofu file in place of its .tf file
 		}
 		body, _, err := parseBody(name, e.Data, lim)
+		if visit != nil {
+			visit(p, body, err)
+		}
 		if err != nil {
 			return nil, false, nil
 		}
