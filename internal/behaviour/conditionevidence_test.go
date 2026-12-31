@@ -391,6 +391,53 @@ module "external" {
 	}
 }
 
+// A directory excluded as a standalone caller can be part of the module
+// being reviewed. The example can pass reserved = 3 while a caller passes 2.
+func TestConditionCalledDirectories(t *testing.T) {
+	t.Parallel()
+	const inputs = "variable \"x\" {}\nvariable \"reserved\" {}\n"
+	const validation = `variable "reserved" {}
+variable "x" {
+  validation {
+    condition = var.x != var.reserved
+    error_message = "reserved"
+  }
+}
+`
+	forward := func(src string) string {
+		return inputs + fmt.Sprintf("module \"next\" {\n source = %q\n x = var.x\n reserved = var.reserved\n}\n", src)
+	}
+	for _, dir := range []string{"wrappers", "examples/demo", "tests/demo"} {
+		t.Run(dir, func(t *testing.T) {
+			tree := func(n int, src, next string) map[string]string {
+				return map[string]string{
+					"main.tf": fmt.Sprintf(`variable "reserved" {}
+resource "a_b" "c" { n = %d }
+module "x" {
+  source = "./%s"
+  x = a_b.c.n
+  reserved = var.reserved
+}
+`, n, src),
+					"other/main.tf":         inputs,
+					dir + "/main.tf":        forward(next),
+					dir + "/inner/main.tf":  validation,
+					dir + "/safe/main.tf":   inputs,
+					dir + "/bridge/main.tf": forward("../inner"),
+				}
+			}
+			for _, next := range []string{"./inner", "./bridge", "example/name/provider"} {
+				t.Run(next, func(t *testing.T) {
+					checkConditionEvidence(t, tree(1, dir, next), tree(2, dir, next), "a_b.c", "n", StateUnverifiable)
+				})
+			}
+			checkConditionEvidence(t, tree(1, dir, "./inner"), tree(2, "other", "./inner"), "a_b.c", "n", StateUnverifiable)
+			checkConditionEvidence(t, tree(1, "other", "./inner"), tree(2, dir, "./inner"), "a_b.c", "n", StateUnverifiable)
+			checkConditionEvidence(t, tree(1, dir, "./safe"), tree(2, dir, "./safe"), "a_b.c", "n", StateCovered)
+		})
+	}
+}
+
 func TestConditionOpaqueCallers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -428,6 +475,17 @@ func TestConditionMixedChanges(t *testing.T) {
 		}
 	}
 	checkConditionEvidence(t, tree(1), tree(2), "a_b.c", "n", StateCovered)
+	// The same example counts when reached from an unchanged ordinary
+	// module, and when its own call file moves out of the directory.
+	base, head := tree(1), tree(2)
+	for _, f := range []map[string]string{base, head} {
+		f["modules/consumer/main.tf"] = "module \"demo\" { source = \"../../examples/demo\" }\n"
+	}
+	checkConditionEvidence(t, base, head, "a_b.c", "n", StateUnverifiable)
+	base, head = tree(1), tree(2)
+	head["moved.txt"] = head["examples/demo/main.tf"]
+	delete(head, "examples/demo/main.tf")
+	checkConditionEvidence(t, base, head, "a_b.c", "n", StateUnverifiable)
 }
 
 // Many distinct bindings and many callers cannot multiply the graph walk.
