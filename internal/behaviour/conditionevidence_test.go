@@ -463,8 +463,8 @@ func TestConditionOpaqueCallers(t *testing.T) {
 	}
 }
 
-// A simultaneous change in a wrapper must not make an unrelated, unchanged
-// example a caller of the root.
+// Even when a change touches both locations, a standalone example cannot
+// make a change in the module depend on the example's consumers.
 func TestConditionMixedChanges(t *testing.T) {
 	t.Parallel()
 	tree := func(n int) map[string]string {
@@ -475,8 +475,29 @@ func TestConditionMixedChanges(t *testing.T) {
 		}
 	}
 	checkConditionEvidence(t, tree(1), tree(2), "a_b.c", "n", StateCovered)
-	// The same example counts when reached from an unchanged ordinary
-	// module, and when its own call file moves out of the directory.
+	for _, file := range []string{"examples/demo/README.md", "examples/demo/main.tf"} {
+		t.Run(file, func(t *testing.T) {
+			base, head := tree(1), tree(2)
+			for _, f := range []map[string]string{base, head} {
+				f["wrappers/main.tf"] += "output \"o\" { value = a_b.c.n }\n"
+				f["examples/demo/main.tf"] += "module \"w\" { source = \"../../wrappers\" }\nmodule \"other\" {\n source = \"example/name/provider\"\n x = module.w.o\n}\n"
+			}
+			if file == "examples/demo/README.md" {
+				base[file], head[file] = "# Old\n", "# New\n"
+			} else {
+				base[file] += "locals { n = 1 }\n"
+				head[file] += "locals { n = 2 }\n"
+			}
+			checkConditionEvidence(t, base, head, "a_b.c", "n", StateCovered)
+			// In the same comparison the wrapper change must still follow
+			// the changed example's call to the external module.
+			tr := find(t, runPair(t, base, head, ""), "wrappers/main.tf", "a_b.c", "n")
+			if !strings.Contains(str(tr.Reason), reasonCondition) {
+				t.Errorf("missing condition on wrapper change: %+v", tr)
+			}
+		})
+	}
+	// The same example counts when reached from an unchanged ordinary module.
 	base, head := tree(1), tree(2)
 	for _, f := range []map[string]string{base, head} {
 		f["modules/consumer/main.tf"] = "module \"demo\" { source = \"../../examples/demo\" }\n"
@@ -485,7 +506,7 @@ func TestConditionMixedChanges(t *testing.T) {
 	base, head = tree(1), tree(2)
 	head["moved.txt"] = head["examples/demo/main.tf"]
 	delete(head, "examples/demo/main.tf")
-	checkConditionEvidence(t, base, head, "a_b.c", "n", StateUnverifiable)
+	checkConditionEvidence(t, base, head, "a_b.c", "n", StateCovered)
 }
 
 // Many distinct bindings and many callers cannot multiply the graph walk.
@@ -495,17 +516,18 @@ func TestConditionProviderBudget(t *testing.T) {
 	g.providers["aws"] = map[string]bool{".": true}
 	unrelated := planBlock{"other", "a_b.c"}
 	g.add(unrelated)
+	links := map[planBlock][]planBlock{}
 	for i := range 12 {
 		call := planBlock{".", fmt.Sprintf("@module.x%d", i)}
 		g.calls[call] = "child"
-		g.deps[planBlock{"child", "@calls"}] = append(g.deps[planBlock{"child", "@calls"}], call)
+		links[planBlock{"child", "@calls"}] = append(links[planBlock{"child", "@calls"}], call)
 	}
 	affected := map[planBlock]string{}
-	g.walk([]planBlock{{"child", "provider.other.west"}, {"child", "provider.other.east"}}, "", affected)
+	g.walk([]planBlock{{"child", "provider.other.west"}, {"child", "provider.other.east"}}, "", links, affected)
 	if _, ok := affected[unrelated]; ok {
 		t.Error("an unconfigured provider should not exhaust the caller search")
 	}
-	g.walk([]planBlock{{"child", "provider.aws.west"}, {"child", "provider.aws.east"}}, "", affected)
+	g.walk([]planBlock{{"child", "provider.aws.west"}, {"child", "provider.aws.east"}}, "", links, affected)
 	if _, ok := affected[unrelated]; !ok {
 		t.Error("exhausted provider search must refuse coverage")
 	}

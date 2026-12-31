@@ -287,9 +287,9 @@ func recordCause(causes map[planBlock]string, k planBlock, limit string) {
 	causes[k] = limit
 }
 
-// A standalone example, test or wrapper cannot supply evidence about
-// another module's callers. Once called, it is part of the module itself.
-// Follow local calls from every changed directory and every ordinary module.
+// Every ordinary module is a root, including any that changed. Follow
+// its calls even through examples, tests and wrappers. Only a change
+// inside those directories also needs the other changed roots.
 func (g *conditionGraph) activeDirs(changes []change) map[string]bool {
 	children := map[string][]string{}
 	for call, child := range g.calls {
@@ -323,6 +323,9 @@ func (g *conditionGraph) activeDirs(changes []change) map[string]bool {
 
 func (g *conditionGraph) affected(other *conditionGraph, changes []change, affected map[planBlock]string) {
 	active := g.activeDirs(changes)
+	// Keep call edges local to this walk. The same tree may also be
+	// checked with a different set of roots.
+	links := map[planBlock][]planBlock{}
 	roots := map[string][]planBlock{}
 	for key := range g.conditions {
 		if active[key.owner.dir] && other.conditions[key] {
@@ -338,9 +341,9 @@ func (g *conditionGraph) affected(other *conditionGraph, changes []change, affec
 			continue
 		}
 		parents := planBlock{child, "@calls"}
-		g.deps[parents] = append(g.deps[parents], call)
+		links[parents] = append(links[parents], call)
 		ref := planBlock{call.dir, strings.TrimPrefix(call.addr, "@")}
-		g.deps[ref] = append(g.deps[ref], planBlock{child, "@outputs"})
+		links[ref] = append(links[ref], planBlock{child, "@outputs"})
 	}
 	var opaque []string
 	for k, limit := range g.opaque {
@@ -358,12 +361,12 @@ func (g *conditionGraph) affected(other *conditionGraph, changes []change, affec
 		}
 	}
 	for limit, todo := range roots {
-		g.walk(todo, limit, affected)
+		g.walk(todo, limit, links, affected)
 	}
 }
 
 // At most three walks, one each for known conditions, file size and parser limits.
-func (g *conditionGraph) walk(todo []planBlock, limit string, affected map[planBlock]string) {
+func (g *conditionGraph) walk(todo []planBlock, limit string, links map[planBlock][]planBlock, affected map[planBlock]string) {
 	seen := map[planBlock]bool{}
 	budget := len(g.calls) + len(g.deps)
 	for len(todo) > 0 {
@@ -387,7 +390,7 @@ func (g *conditionGraph) walk(todo []planBlock, limit string, affected map[planB
 				if g.providers[name][k.dir] {
 					todo = append(todo, planBlock{k.dir, ""})
 				}
-				parents := g.deps[planBlock{k.dir, "@calls"}]
+				parents := links[planBlock{k.dir, "@calls"}]
 				// Bound the product of distinct bindings and caller edges.
 				// Refuse the whole walk on exhaustion, in any visit order.
 				budget -= len(parents)
@@ -405,28 +408,42 @@ func (g *conditionGraph) walk(todo []planBlock, limit string, affected map[planB
 			}
 		}
 		todo = append(todo, deps...)
+		todo = append(todo, links[k]...)
 		todo = append(todo, planBlock{k.dir, "@calls"})
 	}
 }
 
 func (c *classifier) checkConditions(specs []spec, changes []change) {
-	candidate := func(s spec) bool {
-		return s.res != nil && s.reason == "" && !s.forEachOnly && slices.Contains(levelsOf[s.cat], LevelL4)
+	// Group changes by the callers they must consider. A standalone
+	// example edited in the same diff counts only for changes inside
+	// examples, tests or wrappers.
+	groups := map[bool][]int{}
+	for i, s := range specs {
+		if s.res != nil && s.reason == "" && !s.forEachOnly && slices.Contains(levelsOf[s.cat], LevelL4) {
+			inside := ignoredCaller(path.Dir(s.file))
+			groups[inside] = append(groups[inside], i)
+		}
 	}
-	if !slices.ContainsFunc(specs, candidate) {
+	if len(groups) == 0 {
 		return
 	}
 	b, h := c.sites.graphs[0], c.sites.graphs[1]
 	b.finish(c.lim)
 	h.finish(c.lim)
-	affected := map[planBlock]string{}
-	b.affected(h, changes, affected)
-	h.affected(b, changes, affected)
-	for i, s := range specs {
-		k := planBlock{path.Dir(s.file), s.addr}
-		if limit, ok := affected[k]; ok && candidate(s) {
-			specs[i].reason = reasonCondition
-			specs[i].limit = limit
+	for inside, indices := range groups {
+		var extra []change
+		if inside {
+			extra = changes
+		}
+		affected := map[planBlock]string{}
+		b.affected(h, extra, affected)
+		h.affected(b, extra, affected)
+		for _, i := range indices {
+			s := &specs[i]
+			if limit, ok := affected[planBlock{path.Dir(s.file), s.addr}]; ok {
+				s.reason = reasonCondition
+				s.limit = limit
+			}
 		}
 	}
 }
