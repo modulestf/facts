@@ -66,6 +66,7 @@ func TestConditionEvidence(t *testing.T) {
 		{"unrelated cycle", "", "locals { x = local.y }\nlocals { y = local.x }\n" + check("local.y"), StateCovered},
 		{"cycle with a read", "", "locals { x = coalesce(local.y, a_b.c.n) }\nlocals { y = local.x }\n" + check("local.y"), StateUnverifiable},
 		{"whole local", "", "locals { obj = a_b.c }\n" + check("local.obj[var.b]"), StateUnverifiable},
+		{"two-part data reference", "", check("data.a_b"), StateUnverifiable},
 		{"unresolved module output", "", check("module.other.result"), StateUnverifiable},
 		{"message only", "", strings.Replace(check("var.b"), "conflict", "${a_b.c.n}", 1), StateUnverifiable},
 		{"provider condition block", "", "resource \"a_b\" \"d\" {\nassert { condition = a_b.c.n }\n}\n", StateCovered},
